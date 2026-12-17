@@ -437,9 +437,9 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 				if IsProjectSnippet(s) {
 					pStr = styleProjectBadge.Render(proj)
 				}
-				descRendered := descStr
+				descRendered := styleLabel.Render(descStr)
 				if m.findQuery != "" && m.findPane == focusList && SnippetMatchesQuery(s, m.findQuery) {
-					descRendered = styleFindMatch.Render(descStr)
+					descRendered = styleFindMatch.Bold(true).Render(descStr)
 				}
 				if len(pillLabels) > 0 {
 					var renderedPills strings.Builder
@@ -468,6 +468,9 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 }
 
 func (m Model) renderPreviewCol(innerW, innerH int) string {
+	if m.focus == focusPreview {
+		return m.renderPreviewEditor(innerW, innerH)
+	}
 	contentW := innerW - 2
 	if contentW < 16 {
 		contentW = 16
@@ -690,6 +693,12 @@ func (m Model) renderStatusBar(width int) string {
 		modePill = styleModeSrc.Render("NEW")
 	case m.mode == modeConfirmDelete:
 		modePill = styleModeSel.Render("DEL")
+	case m.focus == focusPreview && m.editor.mode == vimInsert:
+		modePill = styleModeSrc.Render("V-I")
+	case m.focus == focusPreview && m.editor.mode == vimCommand:
+		modePill = styleModeSel.Render("V-C")
+	case m.focus == focusPreview:
+		modePill = styleModeNor.Render("V-N")
 	case m.finding:
 		modePill = styleModeSel.Render("FND")
 	case m.searching || m.catSearching:

@@ -25,6 +25,7 @@ type focusPane int
 const (
 	focusList focusPane = iota
 	focusCategories
+	focusPreview
 )
 
 type whichKeyKind int
@@ -96,6 +97,9 @@ type Model struct {
 	// New snippet form state (0: Command, 1: Description, 2: Tags)
 	newInputs [3]textinput.Model
 	newFocus  int
+
+	// Right-pane Vim-style inline editor state
+	editor previewEditor
 
 	// Delete confirmation targets (single or batch)
 	deleteTargets []snippet.SnippetInfo
@@ -536,6 +540,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.focus == focusPreview {
+		return m.updatePreviewVim(msg)
+	}
 	key := msg.String()
 
 	// Yazi-style incremental find ('/' or '?') active
@@ -778,7 +785,11 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "h", "left":
 		m.focus = focusCategories
 	case "l", "right":
-		m.focus = focusList
+		if m.focus == focusCategories {
+			m.focus = focusList
+		} else if m.focus == focusList && len(m.filtered) > 0 {
+			m.enterPreviewEditor()
+		}
 	case "j", "down":
 		if m.focus == focusCategories {
 			if len(m.categories) > 0 {

@@ -305,3 +305,50 @@ type ByOutput []SnippetInfo
 func (a ByOutput) Len() int           { return len(a) }
 func (a ByOutput) Swap(i, j int)      { a[i], a[j] = a[j], a[i] }
 func (a ByOutput) Less(i, j int) bool { return a[i].Output > a[j].Output }
+
+// UpdateInFile replaces orig with updated in-place inside its source TOML file.
+func UpdateInFile(orig, updated SnippetInfo) error {
+	targetFile := orig.Filename
+	if targetFile == "" {
+		targetFile = config.Conf.General.SnippetFile
+	}
+	absPath, err := path.NewAbsolutePath(targetFile)
+	if err != nil {
+		return fmt.Errorf("failed to resolve snippet file path: %w", err)
+	}
+
+	raw, err := os.ReadFile(absPath.Get())
+	if err != nil {
+		return fmt.Errorf("failed to read snippet file: %w", err)
+	}
+
+	var fileSnippets Snippets
+	if err := toml.Unmarshal(raw, &fileSnippets); err != nil {
+		return fmt.Errorf("failed to parse snippet file: %w", err)
+	}
+
+	origKey := SnippetKey(orig)
+	replaced := false
+	for i, s := range fileSnippets.Snippets {
+		if SnippetKey(s) == origKey || (s.Description == orig.Description && s.Command == orig.Command) {
+			updated.Filename = targetFile
+			fileSnippets.Snippets[i] = updated
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		return fmt.Errorf("snippet %q not found in %s", orig.Description, targetFile)
+	}
+
+	f, err := os.Create(absPath.Get())
+	if err != nil {
+		return fmt.Errorf("failed to open snippet file for writing: %w", err)
+	}
+	defer f.Close()
+
+	if err := toml.NewEncoder(f).Encode(fileSnippets); err != nil {
+		return fmt.Errorf("failed to encode updated snippets: %w", err)
+	}
+	return nil
+}

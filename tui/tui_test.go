@@ -406,3 +406,88 @@ func TestModel_YaziFindAndJumpNextPrev(t *testing.T) {
 	assert.Equal(t, CategoryTag, m.activeCategory().Kind)
 	assert.Contains(t, m.activeCategory().Name, "docker")
 }
+
+func TestModel_RightPaneVimEditorAndJKEscape(t *testing.T) {
+	origConf := config.Conf
+	defer func() { config.Conf = origConf }()
+
+	tmpDir := t.TempDir()
+	snippetFile := filepath.Join(tmpDir, "snippet.toml")
+	initial := &snippet.Snippets{
+		Snippets: []snippet.SnippetInfo{
+			{
+				Filename:    snippetFile,
+				Description: "old desc",
+				Command:     "echo old",
+				Tag:         []string{"demo"},
+			},
+		},
+	}
+	config.Conf.General.SnippetFile = snippetFile
+	config.Conf.General.DisableProjectSnippets = true
+	require.NoError(t, initial.Save())
+
+	m := NewModel(initial.Snippets, nil, Options{})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
+	m = u.(Model)
+
+	// Press 'l' from middle column -> enters right-pane Vim Normal mode (V-N)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	m = u.(Model)
+	assert.Equal(t, focusPreview, m.focus)
+	assert.Equal(t, vimNormal, m.editor.mode)
+	assert.Contains(t, m.View(), "V-N")
+
+	// Press 'c' on Description field -> clears field and enters Insert mode (V-I)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	m = u.(Model)
+	assert.Equal(t, vimInsert, m.editor.mode)
+	assert.Contains(t, m.View(), "V-I")
+
+	// Type "new desc" then fast "jk" -> exits Insert mode and strips trailing 'j'
+	for _, r := range "new desc" {
+		u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = u.(Model)
+	}
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m = u.(Model)
+	assert.Equal(t, vimNormal, m.editor.mode)
+	assert.Equal(t, "new desc", m.editor.descIn.Value())
+	assert.True(t, m.editor.dirty)
+
+	// Pressing 'h' with unsaved changes stays in preview editor and warns
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	m = u.(Model)
+	assert.Equal(t, focusPreview, m.focus)
+	assert.True(t, m.statusErr)
+
+	// Verify editor view never overflows width/height
+	out := m.View()
+	lines := strings.Split(out, "\n")
+	assert.LessOrEqual(t, len(lines), 28)
+	for i, line := range lines {
+		assert.LessOrEqual(t, lipgloss.Width(line), 110, "line %d overflow", i)
+	}
+
+	// Execute ":wq" -> saves to disk and returns focus to middle column
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
+	m = u.(Model)
+	assert.Equal(t, vimCommand, m.editor.mode)
+	for _, r := range "wq" {
+		u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = u.(Model)
+	}
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = u.(Model)
+	assert.Equal(t, focusList, m.focus)
+	require.Len(t, m.filtered, 1)
+	assert.Equal(t, "new desc", m.filtered[0].Description)
+
+	// Reload from disk independently to verify persistence
+	var reloaded snippet.Snippets
+	require.NoError(t, reloaded.Load(false))
+	require.Len(t, reloaded.Snippets, 1)
+	assert.Equal(t, "new desc", reloaded.Snippets[0].Description)
+}
