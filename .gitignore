@@ -1,0 +1,58 @@
+# Binaries & build artifacts
+/pet
+/pet-yazi
+/pet-tui
+/bin/
+/dist/
+/out/
+/pkg/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.o
+*.a
+
+# Go test, coverage & profiling
+*.test
+*.out
+*.prof
+coverage.txt
+_obj/
+_test/
+_testmain.go
+*.cgo1.go
+*.cgo2.c
+_cgo_defun.c
+_cgo_gotypes.go
+_cgo_export.*
+
+# Dependency directories
+vendor/
+.glide/
+
+# Archives & patches
+*.zip
+*.tar.gz
+*.patch
+
+# Environment & local secrets
+.env
+.env.*
+.direnv/
+.envrc
+*.log
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Nix
+flake.nix
+flake.lock
