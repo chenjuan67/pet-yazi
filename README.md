@@ -1,6 +1,8 @@
-# pet-yazi
-
-基于 [`knqyf263/pet`](https://github.com/knqyf263/pet) 改造的独立 **Yazi 风格三栏 TUI** 命令行片段管理器（Go + Bubble Tea + Lip Gloss）。
+<div align="center">
+  <img src="doc/logo.svg" alt="pet-yazi logo" width="160" />
+  <h1>pet-yazi</h1>
+  <p>基于 <a href="https://github.com/knqyf263/pet">knqyf263/pet</a> 改造的独立 <strong>Yazi 风格三栏 TUI</strong> 命令行片段管理器（Go + Bubble Tea + Lip Gloss）</p>
+</div>
 
 > **Vibe Coding 说明**：本项目通过 **Vibe Coding** 方式开发完成，由 **Neon** 模型协作设计与生成。
 
