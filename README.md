@@ -1,65 +1,93 @@
 <div align="center">
   <img src="doc/logo.svg" alt="pet-yazi logo" width="160" />
   <h1>pet-yazi</h1>
-  <p>基于 <a href="https://github.com/knqyf263/pet">knqyf263/pet</a> 改造的独立 <strong>Yazi 风格三栏 TUI</strong> 命令行片段管理器（Go + Bubble Tea + Lip Gloss）</p>
+  <p>基于 <a href="https://github.com/knqyf263/pet">knqyf263/pet</a> 改造的独立 <strong>Yazi 风格三栏 TUI</strong> 命令行片段管理器</p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.21+" />
+    <img src="https://img.shields.io/badge/TUI-Bubble%20Tea-f5c2e7?style=flat-square&labelColor=313244" alt="Bubble Tea" />
+    <img src="https://img.shields.io/badge/License-MIT-a6e3a1?style=flat-square&labelColor=313244" alt="MIT License" />
+    <img src="https://img.shields.io/badge/Vibe%20Coding-Neon-ff87ff?style=flat-square&labelColor=313244" alt="Vibe Coding with Neon" />
+  </p>
 </div>
 
-> **Vibe Coding 说明**：本项目通过 **Vibe Coding** 方式开发完成，由 **Neon** 模型协作设计与生成。
+> **Vibe Coding 说明**：本项目基于 [knqyf263/pet](https://github.com/knqyf263/pet) 通过 **Vibe Coding** 方式开发完成，核心代码、交互设计与 SVG 图标均由 **Neon** 模型协作生成。
 
----
+## 界面预览
+
+### 三栏 Miller Columns 视图（柔和绿描述 + 亮粉紫胶囊标签）
+<div align="center">
+  <img src="doc/preview-miller.png" alt="pet-yazi 三栏 TUI 预览" width="92%" />
+</div>
+
+### 右栏类 Vim 内联编辑器（`l` 进入，`V-N` / `V-I` / `jk` / `:wq`）
+<div align="center">
+  <img src="doc/preview-vim-editor.png" alt="pet-yazi 右栏类 Vim 编辑器预览" width="92%" />
+</div>
 
 ## 核心特性
 
 ### 1. 独立 Yazi 风格三栏 TUI（零 Yazi 插件耦合）
-- **三栏 Miller Columns 布局**：
-  - **左栏（分类与标签）**：内置 `All`、`Recent`、`Project` 视图与自动聚合的标签列表（亮粉紫斜体、无 `#` 前缀）。
-  - **中栏（片段列表）**：描述采用与右栏一致的柔和绿加粗，搭配暗底亮粉紫斜体胶囊标签高对比区分，支持 `Space`/`v` 批量多选（`▎` 标记）与项目级 `*` 标识。
-  - **右栏（预览与类 Vim 内联编辑）**：预览态支持 `<param>` 高亮、基于显示列宽（`go-runewidth`）的自动硬换行与 Which-key 浮层；在中栏按 **`l`** 可直接切入右栏用类 Vim 方式编辑（`V-N`/`V-I`/`V-C` 模式，支持 `j`/`k`/`gg`/`G`/`i`/`a`/`c`/`dd`/`u`、`jk` 快速退回 Normal、`:w`/`:wq`/`:q!` 与 `Ctrl+S` 原地保存）。
-- **底部状态栏**：单行模式胶囊（`NOR` / `SEL N` / `FLT` / `FND` / `PRM` / `NEW` / `DEL`）、文件名/命中提示、当前排序模式与游标位置。
+- **左栏（分类与标签）**：内置 `All`、`Recent`、`Project` 视图与自动聚合的标签列表（亮粉紫斜体、无 `#` 前缀）。
+- **中栏（片段列表）**：柔和绿加粗描述搭配暗底亮粉紫斜体胶囊标签，支持 <kbd>Space</kbd>/<kbd>v</kbd> 批量多选（`▎` 标记）与项目级 `*` 标识。
+- **右栏（预览与类 Vim 内联编辑）**：预览态支持 `<param>` 高亮、基于显示列宽（`go-runewidth`）的长命令与中文宽字符硬换行及右下角 Which-key 浮层；在中栏按 <kbd>l</kbd> 可直接切入右栏用类 Vim 方式原地编辑 6 个字段并保存回对应 TOML 文件。
+- **底部状态栏**：单行模式胶囊（`NOR` / `SEL N` / `FLT` / `FND` / `V-N` / `V-I` / `V-C` / `PRM` / `NEW` / `DEL`）、文件名/命中提示、当前排序模式与游标位置。
 
 ### 2. 对齐 Yazi 的原生键位交互
-- **`h` / `j` / `k` / `l`**：左中栏焦点切换与列表上下**首尾循环**移动。
-- **`f`（Filter，临时过滤）**：非持久化，每次按 `f` 空白开始；输入态按 `Esc` 立即取消并恢复列表；切换分类自动清空。左栏仅过滤 Tag，中栏仅过滤「描述 + Tag」。
-- **`/` 与 `?`（Find，原地查找跳转）**：不隐藏任何行，实时高亮匹配项并跳到最近命中处；退出输入态后用 **`n` / `N`** 在命中项间循环跳转。
-- **`g`（Goto）与 `s`（Sort）**：右下角弹出 Which-key 提示框，支持快速跳转到 `All`/`Project`/`Recent`/`Tags` 或切换 `frecency`/`description`/`command`/`recency` 排序。
+- **三栏循环导航**：<kbd>h</kbd> / <kbd>l</kbd> 在 `左栏 ⇄ 中栏 ⇄ 右栏` 间切换，<kbd>j</kbd> / <kbd>k</kbd> 支持首尾循环。
+- **<kbd>f</kbd>（Filter，临时过滤）**：非持久化，每次按 <kbd>f</kbd> 空白开始；输入态按 <kbd>Esc</kbd> 立即取消并恢复列表；切换分类自动清空。左栏仅过滤 Tag，中栏仅过滤「描述 + Tag」。
+- **<kbd>/</kbd> 与 <kbd>?</kbd>（Find，原地查找跳转）**：不隐藏任何行，实时高亮匹配项并跳到最近命中处；退出输入态后用 <kbd>n</kbd> / <kbd>N</kbd> 在命中项间循环跳转。
+- **<kbd>g</kbd>（Goto）与 <kbd>s</kbd>（Sort）**：右下角弹出 Which-key 提示框，支持快速跳转分类或切换 `frecency` / `description` / `command` / `recency` 排序。
 
 ### 3. 双键分流 + `p` 壳层无缝集成
-- **`Enter`（默认上屏不执行）**：通过 `p` 壳层函数将选中命令直接放入当前 Shell 命令行缓冲区（Zsh 使用 `print -z`，Fish 使用 `commandline -r`，Bash 使用 Readline 预填编辑），方便二次修改后再自己回车执行。
-- **`x`（立即执行）**：直接交由当前父 Shell 执行并写入 Shell 历史（`cd` / `export` 直接生效）。
+
+```mermaid
+flowchart LR
+    A["终端输入 p"] --> B["pet-yazi 三栏 TUI"]
+    B -- "按 Enter (默认)" --> C["写入 INSERT 标记"]
+    B -- "按 x (立即执行)" --> D["写入 EXEC 标记"]
+    C --> E["Zsh print -z / Fish commandline -r<br/>命令上屏到提示符，可编辑后再回车"]
+    D --> F["写入 Shell 历史并 eval 执行<br/>cd / export 在父 Shell 直接生效"]
+```
 
 ### 4. CLI 与参数模板引擎增强
 - **CRUD 与输出**：新增 `pet delete`（别名 `rm`）、`pet prev`（重跑上次命令）、`pet new` 非交互标志（`-d` / `--tags` / `--shell` / `--workdir` + 管道 stdin），以及 `list` / `search` 的 `--json` / `--yaml` 输出。
 - **参数引擎升级**：支持转义 `\<...\>`、可选参数 `<param?=default>`、动态命令候选 `<param=$(cmd)>` 与环境变量默认值。
 - **上下文感知**：支持 `frecency` 智能排序、向上自动发现项目级 `.pet.toml`（至 `.git` 根目录），以及单条片段自定义 `shell` 与 `workdir`。
 
----
-
 ## TUI 键位速查
 
 | 按键 | 功能 | 说明 |
 | --- | --- | --- |
-| `h` / `l` | 三栏焦点切换 | 左栏 ⇄ 中栏 ⇄ 右栏（中栏按 `l` 进入右栏类 Vim 内联编辑） |
-| `j` / `k` | 上下移动 | 支持首尾循环 |
-| `Enter` | 上屏不执行 | 放入命令行缓冲区（有参数时先填参数）；左栏按 `Enter` 确认标签并切到中栏 |
-| `x` | 立即执行 | 在父 Shell 中直接运行并记入历史 |
-| `f` | 临时过滤（Filter） | 隐藏不匹配项；左栏仅匹配 Tag，中栏仅匹配「描述 + Tag」 |
-| `/` / `?` | 原地查找（Find） | 正向/反向高亮跳转，不隐藏列表；配合 `n` / `N` 跳转 |
-| `Space` / `v` | 多选 | 勾选多条片段批量上屏、执行、复制或删除 |
-| `g` | Goto 菜单 | `gg` 顶、`ga` 全部、`gp` 项目、`gr` 最近、`gt` 标签 |
-| `s` | Sort 菜单 | `sf` Frecency、`sd` 描述、`sc` 命令、`sr` 最近添加 |
-| `a` / `e` / `y` / `d` | 新建 / 编辑 / 复制 / 删除 | 均在 TUI 内无缝完成 |
-| `p` | 重跑上次命令 | 复用最近一次执行记录 |
-| `Esc` / `q` | 取消 / 退出 | `Esc` 按「多选 → 过滤 → 查找高亮 → 退出」逐级清除 |
+| <kbd>h</kbd> / <kbd>l</kbd> | 三栏焦点切换 | 左栏 ⇄ 中栏 ⇄ 右栏（中栏按 <kbd>l</kbd> 进入右栏类 Vim 内联编辑） |
+| <kbd>j</kbd> / <kbd>k</kbd> | 上下移动 | 支持首尾循环 |
+| <kbd>Enter</kbd> | 上屏不执行 | 放入命令行缓冲区（有参数时先填参数）；左栏按 <kbd>Enter</kbd> 确认标签并切到中栏 |
+| <kbd>x</kbd> | 立即执行 | 在父 Shell 中直接运行并记入历史 |
+| <kbd>f</kbd> | 临时过滤（Filter） | 隐藏不匹配项；左栏仅匹配 Tag，中栏仅匹配「描述 + Tag」 |
+| <kbd>/</kbd> / <kbd>?</kbd> | 原地查找（Find） | 正向/反向高亮跳转，不隐藏列表；配合 <kbd>n</kbd> / <kbd>N</kbd> 跳转 |
+| <kbd>Space</kbd> / <kbd>v</kbd> | 多选 | 勾选多条片段批量上屏、执行、复制或删除 |
+| <kbd>g</kbd> | Goto 菜单 | <kbd>g</kbd><kbd>g</kbd> 顶、<kbd>g</kbd><kbd>a</kbd> 全部、<kbd>g</kbd><kbd>p</kbd> 项目、<kbd>g</kbd><kbd>r</kbd> 最近、<kbd>g</kbd><kbd>t</kbd> 标签 |
+| <kbd>s</kbd> | Sort 菜单 | <kbd>s</kbd><kbd>f</kbd> Frecency、<kbd>s</kbd><kbd>d</kbd> 描述、<kbd>s</kbd><kbd>c</kbd> 命令、<kbd>s</kbd><kbd>r</kbd> 最近添加 |
+| <kbd>a</kbd> / <kbd>e</kbd> / <kbd>y</kbd> / <kbd>d</kbd> | 新建 / 外部编辑 / 复制 / 删除 | 均在 TUI 内无缝完成 |
+| <kbd>p</kbd> | 重跑上次命令 | 复用最近一次执行记录 |
+| <kbd>Esc</kbd> / <kbd>q</kbd> | 取消 / 退出 | <kbd>Esc</kbd> 按「多选 → 过滤 → 查找高亮 → 退出」逐级清除 |
 
----
+> **右栏 Vim 编辑键位**：Normal（`V-N`）下支持 <kbd>j</kbd>/<kbd>k</kbd>/<kbd>g</kbd><kbd>g</kbd>/<kbd>G</kbd> 切字段、<kbd>i</kbd>/<kbd>a</kbd>/<kbd>Enter</kbd> 进入 Insert（`V-I`）、<kbd>c</kbd>/<kbd>d</kbd><kbd>d</kbd> 清空、<kbd>u</kbd> 撤销、<kbd>Ctrl</kbd>+<kbd>S</kbd> 保存、`:w`/`:wq`/`:q!` 命令；Insert 下支持 <kbd>j</kbd><kbd>k</kbd> 快速连按或 <kbd>Esc</kbd> 退回 Normal。
 
 ## 编译与安装
+
+<p>
+  <img src="https://img.shields.io/badge/Zsh-print%20--z-89dceb?style=flat-square&logo=zsh&logoColor=1e1e2e&labelColor=313244" alt="Zsh" />
+  <img src="https://img.shields.io/badge/Bash-Readline-a6e3a1?style=flat-square&logo=gnubash&logoColor=white&labelColor=313244" alt="Bash" />
+  <img src="https://img.shields.io/badge/Fish-commandline-fab387?style=flat-square&labelColor=313244" alt="Fish" />
+  <img src="https://img.shields.io/badge/PowerShell-pwsh-89b4fa?style=flat-square&labelColor=313244" alt="PowerShell" />
+</p>
 
 需要 Go 1.21+。
 
 ### 方式一：与原版 `pet` 共存（推荐）
 
-保留你原有的 `pet` 作为保底，将新版编译为 `~/.local/bin/pet-yazi`（两者默认共享 `~/.config/pet/snippet.toml`）：
+保留原有 `pet` 作为保底，将新版编译到 `~/.local/bin/pet-yazi`（两者默认共享 `~/.config/pet/snippet.toml`）：
 
 ```zsh
 mkdir -p ~/.local/bin
@@ -105,8 +133,6 @@ go install .
 - **Bash** (`~/.bashrc`)：`eval "$(pet init bash)"`
 - **Fish** (`~/.config/fish/config.fish`)：`pet init fish | source`
 - **PowerShell** (`$PROFILE`)：`Invoke-Expression (& pet init pwsh | Out-String)`
-
----
 
 ## 开发与测试
 
