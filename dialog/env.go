@@ -29,13 +29,9 @@ func ExpandDefaultEnv(defaultVal string) string {
 	return defaultVal
 }
 
-// ResolveSpecCandidates resolves a ParamSpec into (defaultValue, candidates),
-// handling dynamic $(cmd) expressions, static multi-values, and $ENV expansion.
-func ResolveSpecCandidates(spec ParamSpec) (string, []string) {
+// ResolveSpecStatic resolves only static multi-values and $ENV defaults without executing DynamicCmd.
+func ResolveSpecStatic(spec ParamSpec) (string, []string) {
 	if spec.DynamicCmd != "" {
-		if resolved, err := ResolveDynamicCandidates(spec.DynamicCmd); err == nil && len(resolved) > 0 {
-			return resolved[0], resolved
-		}
 		return "", nil
 	}
 	if len(spec.MultiValues) > 0 {
@@ -46,4 +42,16 @@ func ResolveSpecCandidates(spec ParamSpec) (string, []string) {
 		return out[0], out
 	}
 	return ExpandDefaultEnv(spec.DefaultValue), nil
+}
+
+// ResolveSpecCandidates resolves a ParamSpec into (defaultValue, candidates),
+// handling dynamic $(cmd) expressions, static multi-values, and $ENV expansion.
+func ResolveSpecCandidates(spec ParamSpec) (string, []string) {
+	if spec.DynamicCmd != "" {
+		if resolved, err := ResolveDynamicCandidates(spec.DynamicCmd); err == nil && len(resolved) > 0 {
+			return resolved[0], resolved
+		}
+		return "", nil
+	}
+	return ResolveSpecStatic(spec)
 }

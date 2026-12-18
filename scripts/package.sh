@@ -1,22 +1,34 @@
 #!/bin/sh
 
-set -e
-set -x
+set -eu
 
-VERSION=$(grep "version = " cmd/root.go | sed -E 's/.*"(.+)"$/\1/')
-REPO="pet"
+VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || grep 'version\s*=' cmd/root.go | sed -E 's/.*"(.+)"$/\1/')}"
+REPO="pet-yazi"
+TARGETS="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64"
 
-rm -rf ./out/
-gox --osarch "windows/386 windows/amd64 darwin/386 darwin/amd64 linux/386 linux/amd64" -output="./out/${REPO}_${VERSION}_{{.OS}}_{{.Arch}}/{{.Dir}}"
+rm -rf ./out ./pkg
+mkdir -p ./out ./pkg
 
-rm -rf ./pkg/
-mkdir ./pkg
+for TARGET in $TARGETS; do
+    GOOS="${TARGET%/*}"
+    GOARCH="${TARGET#*/}"
+    EXT=""
+    if [ "$GOOS" = "windows" ]; then
+        EXT=".exe"
+    fi
 
-for PLATFORM in $(find ./out -mindepth 1 -maxdepth 1 -type d); do
-        PLATFORM_NAME=$(basename ${PLATFORM})
+    PLATFORM_NAME="${REPO}_${VERSION}_${GOOS}_${GOARCH}"
+    OUT_DIR="./out/${PLATFORM_NAME}"
+    mkdir -p "$OUT_DIR"
 
-        pushd ${PLATFORM}
-        cp -r ../../misc ./
-        zip -r ../../pkg/${PLATFORM_NAME}.zip ./*
-        popd
+    echo "Building ${PLATFORM_NAME}..."
+    CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+        go build -trimpath -ldflags "-s -w -X github.com/knqyf263/pet/cmd.version=${VERSION}" \
+        -o "${OUT_DIR}/${REPO}${EXT}" .
+
+    cp -r ./misc "${OUT_DIR}/"
+    (
+        cd "$OUT_DIR"
+        zip -rq "../../pkg/${PLATFORM_NAME}.zip" ./*
+    )
 done

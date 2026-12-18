@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	"github.com/knqyf263/pet/config"
@@ -44,6 +45,16 @@ func runWithOptions(command string, r io.Reader, w io.Writer, shellOverride []st
 }
 
 func editFile(command string, filePath path.AbsolutePath, startingLine int) error {
-	command += " " + filePath.Get()
-	return run(command, os.Stdin, os.Stdout)
+	parts := strings.Fields(command)
+	if len(parts) == 0 {
+		return fmt.Errorf("editor command is empty")
+	}
+	args := append([]string{}, parts[1:]...)
+	args = append(args, filePath.Get())
+
+	cmd := exec.Command(parts[0], args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
 }

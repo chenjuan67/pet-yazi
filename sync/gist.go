@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -9,7 +10,6 @@ import (
 	"github.com/briandowns/spinner"
 	"github.com/google/go-github/github"
 	"github.com/knqyf263/pet/config"
-	"github.com/pkg/errors"
 	"golang.org/x/oauth2"
 )
 
@@ -63,9 +63,9 @@ func (g GistClient) GetSnippet() (*Snippet, error) {
 	gist, res, err := g.Client.Gists.Get(context.Background(), g.ID)
 	if err != nil {
 		if res != nil && res.StatusCode == 404 {
-			return nil, errors.Wrapf(err, "No gist ID (%s)", g.ID)
+			return nil, fmt.Errorf("no gist ID (%s): %w", g.ID, err)
 		}
-		return nil, errors.Wrapf(err, "Failed to get gist")
+		return nil, fmt.Errorf("failed to get gist: %w", err)
 	}
 
 	content := ""
@@ -105,7 +105,7 @@ func (g GistClient) UploadSnippet(content string) error {
 		fmt.Printf("Gist ID: %s\n", *gistID)
 	} else {
 		if err := g.updateGist(context.Background(), gist); err != nil {
-			return errors.Wrap(err, "Failed to update gist")
+			return fmt.Errorf("failed to update gist: %w", err)
 		}
 	}
 	return nil
@@ -119,7 +119,7 @@ func (g GistClient) createGist(ctx context.Context, gist *github.Gist) (gistID *
 
 	retGist, _, err := g.Client.Gists.Create(ctx, gist)
 	if err != nil {
-		return nil, errors.Wrap(err, "Failed to create gist")
+		return nil, fmt.Errorf("failed to create gist: %w", err)
 	}
 	return retGist.ID, nil
 }
@@ -131,7 +131,7 @@ func (g GistClient) updateGist(ctx context.Context, gist *github.Gist) (err erro
 	defer s.Stop()
 
 	if _, _, err = g.Client.Gists.Edit(ctx, g.ID, gist); err != nil {
-		return errors.Wrap(err, "Failed to edit gist")
+		return fmt.Errorf("failed to edit gist: %w", err)
 	}
 	return nil
 }
@@ -140,7 +140,7 @@ func githubClient(accessToken string) *github.Client {
 	ts := oauth2.StaticTokenSource(
 		&oauth2.Token{AccessToken: accessToken},
 	)
-	tc := oauth2.NewClient(oauth2.NoContext, ts)
+	tc := oauth2.NewClient(context.Background(), ts)
 	client := github.NewClient(tc)
 	return client
 }

@@ -3,10 +3,13 @@
 package cmd
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/knqyf263/pet/config"
 	"github.com/knqyf263/pet/path"
@@ -41,7 +44,30 @@ func runWithOptions(command string, r io.Reader, w io.Writer, shellOverride []st
 	return cmd.Run()
 }
 
+func supportsPlusLineArg(editorBin string) bool {
+	base := strings.ToLower(filepath.Base(editorBin))
+	switch base {
+	case "vi", "vim", "nvim", "nano", "emacs", "emacsclient", "micro", "joe", "less", "kak", "hx", "helix":
+		return true
+	default:
+		return false
+	}
+}
+
 func editFile(command string, filePath path.AbsolutePath, startingLine int) error {
-	command += " +" + strconv.Itoa(startingLine) + " " + filePath.Get()
-	return run(command, os.Stdin, os.Stdout)
+	parts := strings.Fields(command)
+	if len(parts) == 0 {
+		return fmt.Errorf("editor command is empty")
+	}
+	args := append([]string{}, parts[1:]...)
+	if startingLine > 0 && supportsPlusLineArg(parts[0]) {
+		args = append(args, "+"+strconv.Itoa(startingLine))
+	}
+	args = append(args, filePath.Get())
+
+	cmd := exec.Command(parts[0], args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
 }

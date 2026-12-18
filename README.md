@@ -29,12 +29,12 @@
 
 ### 1. 独立 Yazi 风格三栏 TUI（零 Yazi 插件耦合）
 - **左栏（分类与标签）**：内置 `All`、`Recent`、`Project` 视图与自动聚合的标签列表（亮粉紫斜体、无 `#` 前缀）。
-- **中栏（片段列表）**：柔和绿加粗描述搭配暗底亮粉紫斜体胶囊标签，支持 <kbd>Space</kbd>/<kbd>v</kbd> 批量多选（`▎` 标记）与项目级 `*` 标识。
-- **右栏（预览与类 Vim 内联编辑）**：预览态支持 `<param>` 高亮、基于显示列宽（`go-runewidth`）的长命令与中文宽字符硬换行及右下角 Which-key 浮层；在中栏按 <kbd>l</kbd> 可直接切入右栏用类 Vim 方式原地编辑 6 个字段并保存回对应 TOML 文件。
-- **底部状态栏**：单行模式胶囊（`NOR` / `SEL N` / `FLT` / `FND` / `V-N` / `V-I` / `V-C` / `PRM` / `NEW` / `DEL`）、文件名/命中提示、当前排序模式与游标位置。
+- **中栏（片段列表）**：动态双行布局（有标签时第 1 行柔和绿加粗描述、第 2 行暗底亮粉紫斜体胶囊标签，选中仅高亮描述行；无标签时占 1 行），支持 <kbd>Space</kbd>/<kbd>v</kbd> 批量多选（`▎` 标记）与项目级 `*` 标识。
+- **右栏（预览）**：支持 `<param>` 高亮、基于显示列宽（`go-runewidth`）的长命令与中文宽字符硬换行、`J`/`K`（或 `Ctrl+D`/`Ctrl+U`）滚屏及右下角 Which-key 浮层；在中栏按 <kbd>l</kbd> 可像 Yazi 一样唤起本地 `$EDITOR`/`vim` 编辑当前单条片段的原始 TOML，保存退出后校验合法并原子写回原文件、无缝回到 TUI。
+- **底部状态栏**：单行模式胶囊（`NOR` / `SEL N` / `FLT` / `FND` / `PRM` / `DEL` / `ERR`）、文件名/命中提示、当前排序模式与游标位置。
 
 ### 2. 对齐 Yazi 的原生键位交互
-- **三栏循环导航**：<kbd>h</kbd> / <kbd>l</kbd> 在 `左栏 ⇄ 中栏 ⇄ 右栏` 间切换，<kbd>j</kbd> / <kbd>k</kbd> 支持首尾循环。
+- **导航与编辑**：<kbd>h</kbd> / <kbd>l</kbd> 在 `左栏 ⇄ 中栏` 间切换；在中栏按 <kbd>l</kbd> 唤起 `$EDITOR` 编辑当前单条 TOML，按 <kbd>e</kbd> 打开整份来源 TOML；<kbd>j</kbd> / <kbd>k</kbd> 支持首尾循环。
 - **<kbd>f</kbd>（Filter，临时过滤）**：非持久化，每次按 <kbd>f</kbd> 空白开始；输入态按 <kbd>Esc</kbd> 立即取消并恢复列表；切换分类自动清空。左栏仅过滤 Tag，中栏仅过滤「描述 + Tag」。
 - **<kbd>/</kbd> 与 <kbd>?</kbd>（Find，原地查找跳转）**：不隐藏任何行，实时高亮匹配项并跳到最近命中处；退出输入态后用 <kbd>n</kbd> / <kbd>N</kbd> 在命中项间循环跳转。
 - **<kbd>g</kbd>（Goto）与 <kbd>s</kbd>（Sort）**：右下角弹出 Which-key 提示框，支持快速跳转分类或切换 `frecency` / `description` / `command` / `recency` 排序。
@@ -59,8 +59,8 @@ flowchart LR
 
 | 按键 | 功能 | 说明 |
 | --- | --- | --- |
-| <kbd>h</kbd> / <kbd>l</kbd> | 三栏焦点切换 | 左栏 ⇄ 中栏 ⇄ 右栏（中栏按 <kbd>l</kbd> 进入右栏类 Vim 内联编辑） |
-| <kbd>j</kbd> / <kbd>k</kbd> | 上下移动 | 支持首尾循环 |
+| <kbd>h</kbd> / <kbd>l</kbd> | 切换栏 / 外部编辑单条 | 左栏 ⇄ 中栏；中栏按 <kbd>l</kbd> 用 `$EDITOR`/`vim` 编辑当前单条 TOML（校验合法后原子写回并无缝回 TUI） |
+| <kbd>j</kbd> / <kbd>k</kbd> | 上下移动 | 支持首尾循环（<kbd>J</kbd>/<kbd>K</kbd> 或 <kbd>Ctrl</kbd>+<kbd>D</kbd>/<kbd>U</kbd> 滚动右栏预览） |
 | <kbd>Enter</kbd> | 上屏不执行 | 放入命令行缓冲区（有参数时先填参数）；左栏按 <kbd>Enter</kbd> 确认标签并切到中栏 |
 | <kbd>x</kbd> | 立即执行 | 在父 Shell 中直接运行并记入历史 |
 | <kbd>f</kbd> | 临时过滤（Filter） | 隐藏不匹配项；左栏仅匹配 Tag，中栏仅匹配「描述 + Tag」 |
@@ -68,11 +68,9 @@ flowchart LR
 | <kbd>Space</kbd> / <kbd>v</kbd> | 多选 | 勾选多条片段批量上屏、执行、复制或删除 |
 | <kbd>g</kbd> | Goto 菜单 | <kbd>g</kbd><kbd>g</kbd> 顶、<kbd>g</kbd><kbd>a</kbd> 全部、<kbd>g</kbd><kbd>p</kbd> 项目、<kbd>g</kbd><kbd>r</kbd> 最近、<kbd>g</kbd><kbd>t</kbd> 标签 |
 | <kbd>s</kbd> | Sort 菜单 | <kbd>s</kbd><kbd>f</kbd> Frecency、<kbd>s</kbd><kbd>d</kbd> 描述、<kbd>s</kbd><kbd>c</kbd> 命令、<kbd>s</kbd><kbd>r</kbd> 最近添加 |
-| <kbd>a</kbd> / <kbd>e</kbd> / <kbd>y</kbd> / <kbd>d</kbd> | 新建 / 外部编辑 / 复制 / 删除 | 均在 TUI 内无缝完成 |
-| <kbd>p</kbd> | 重跑上次命令 | 复用最近一次执行记录 |
+| <kbd>a</kbd> / <kbd>e</kbd> / <kbd>y</kbd> / <kbd>d</kbd> | 新建 / 整文件编辑 / 复制 / 删除 | <kbd>a</kbd> 用外部编辑器打开 TOML 模板新建片段；<kbd>e</kbd> 打开整份来源 TOML，退出后自动重载 |
+| <kbd>t</kbd> / <kbd>p</kbd> | 信任项目文件 / 重跑上次命令 | 对 `.pet.toml` 按 <kbd>t</kbd> 信任动态参数与自定义 Shell |
 | <kbd>Esc</kbd> / <kbd>q</kbd> | 取消 / 退出 | <kbd>Esc</kbd> 按「多选 → 过滤 → 查找高亮 → 退出」逐级清除 |
-
-> **右栏 Vim 编辑键位**：Normal（`V-N`）下支持 <kbd>j</kbd>/<kbd>k</kbd>/<kbd>g</kbd><kbd>g</kbd>/<kbd>G</kbd> 切字段、<kbd>i</kbd>/<kbd>a</kbd>/<kbd>Enter</kbd> 进入 Insert（`V-I`）、<kbd>c</kbd>/<kbd>d</kbd><kbd>d</kbd> 清空、<kbd>u</kbd> 撤销、<kbd>Ctrl</kbd>+<kbd>S</kbd> 保存、`:w`/`:wq`/`:q!` 命令；Insert 下支持 <kbd>j</kbd><kbd>k</kbd> 快速连按或 <kbd>Esc</kbd> 退回 Normal。
 
 ## 编译与安装
 

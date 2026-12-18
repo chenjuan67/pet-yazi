@@ -8,7 +8,6 @@ import (
 	"github.com/knqyf263/pet/config"
 	"github.com/knqyf263/pet/path"
 	"github.com/knqyf263/pet/snippet"
-	"github.com/pkg/errors"
 )
 
 // Client manages communication with the remote Snippet repository
@@ -27,7 +26,7 @@ type Snippet struct {
 func AutoSync(filePath path.AbsolutePath) error {
 	client, err := NewSyncClient()
 	if err != nil {
-		return errors.Wrap(err, "Failed to initialize API client")
+		return fmt.Errorf("failed to initialize API client: %w", err)
 	}
 
 	snippet, err := client.GetSnippet()
@@ -36,10 +35,10 @@ func AutoSync(filePath path.AbsolutePath) error {
 	}
 
 	fi, err := os.Stat(filePath.Get())
-	if os.IsNotExist(err) || fi.Size() == 0 {
+	if os.IsNotExist(err) || (err == nil && fi.Size() == 0) {
 		return download(snippet.Content)
 	} else if err != nil {
-		return errors.Wrap(err, "Failed to get a FileInfo")
+		return fmt.Errorf("failed to get a FileInfo: %w", err)
 	}
 
 	local := fi.ModTime().UTC()
@@ -60,19 +59,19 @@ func NewSyncClient() (Client, error) {
 	if config.Conf.General.Backend == "gitlab" {
 		client, err := NewGitLabClient()
 		if err != nil {
-			return nil, errors.Wrap(err, "Failed to initialize GitLab client")
+			return nil, fmt.Errorf("failed to initialize GitLab client: %w", err)
 		}
 		return client, nil
 	} else if config.Conf.General.Backend == "ghe" {
 		client, err := NewGHEGistClient()
 		if err != nil {
-			return nil, errors.Wrap(err, "Failed to initialize GHE client")
+			return nil, fmt.Errorf("failed to initialize GHE client: %w", err)
 		}
 		return client, nil
 	}
 	client, err := NewGistClient()
 	if err != nil {
-		return nil, errors.Wrap(err, "Failed to initialize Gist client")
+		return nil, fmt.Errorf("failed to initialize Gist client: %w", err)
 	}
 	return client, nil
 }
@@ -82,7 +81,7 @@ func NewSyncClient() (Client, error) {
 func upload(client Client) (err error) {
 	var snippets snippet.Snippets
 	if err := snippets.Load(false); err != nil {
-		return errors.Wrap(err, "Failed to load the local snippets")
+		return fmt.Errorf("failed to load the local snippets: %w", err)
 	}
 
 	body, err := snippets.ToString()
@@ -91,7 +90,7 @@ func upload(client Client) (err error) {
 	}
 
 	if err = client.UploadSnippet(body); err != nil {
-		return errors.Wrap(err, "Failed to upload snippet")
+		return fmt.Errorf("failed to upload snippet: %w", err)
 	}
 
 	fmt.Println("Upload success")
@@ -123,9 +122,9 @@ func download(content string) error {
 		return err
 	}
 
-	return os.WriteFile(
+	return path.WriteFileAtomic(
 		absPath.Get(),
 		[]byte(content),
-		os.ModePerm,
+		0o600,
 	)
 }

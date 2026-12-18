@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/chzyer/readline"
@@ -35,9 +33,9 @@ func scan(prompt string, out io.Writer, in io.ReadCloser, allowEmpty bool) (stri
 	if err != nil {
 		return "", err
 	}
-
-	defer os.Remove(f.Name()) // clean up temp file
 	tempFile := f.Name()
+	_ = f.Close()
+	defer os.Remove(tempFile) // clean up temp file
 
 	l, err := readline.NewEx(&readline.Config{
 		Stdout:            out,
@@ -86,11 +84,13 @@ const (
 )
 
 func scanMultiLine(prompt string, secondMessage string, out io.Writer, in io.ReadCloser) (string, error) {
-	tempFile := "/tmp/pet.tmp"
-	if runtime.GOOS == "windows" {
-		tempDir := os.Getenv("TEMP")
-		tempFile = filepath.Join(tempDir, "pet.tmp")
+	f, err := os.CreateTemp("", "pet-ml-*")
+	if err != nil {
+		return "", err
 	}
+	tempFile := f.Name()
+	_ = f.Close()
+	defer os.Remove(tempFile)
 
 	l, err := readline.NewEx(&readline.Config{
 		Stdout:            out,
@@ -167,32 +167,32 @@ func createAndEditSnippet(newSnippet snippet.SnippetInfo, snippets snippet.Snipp
 		return err
 	}
 
-	if config.Conf.Gist.AutoSync {
+	if config.Conf.IsAutoSyncEnabled() {
 		return petSync.AutoSync(snippetFilePath)
 	}
 
 	return nil
 }
 
-func countSnippetLines() int {
+func countSnippetLines() (int, error) {
 	// Count lines in snippet file
-	path, err := path.NewAbsolutePath(config.Conf.General.SnippetFile)
+	p, err := path.NewAbsolutePath(config.Conf.General.SnippetFile)
 	if err != nil {
-		panic(fmt.Sprintf("Error getting snippet file path: %v", err.Error()))
+		return 0, fmt.Errorf("error getting snippet file path: %w", err)
 	}
 
-	f, err := os.Open(path.Get())
+	f, err := os.Open(p.Get())
 	if err != nil {
-		panic("Snippet file must be specified - could not read snippet file.")
+		return 0, fmt.Errorf("could not read snippet file: %w", err)
 	}
 	defer f.Close()
 
 	lineCount, err := CountLines(f)
 	if err != nil {
-		panic("Error counting lines in snippet file")
+		return 0, fmt.Errorf("error counting lines in snippet file: %w", err)
 	}
 
-	return lineCount
+	return lineCount, nil
 }
 
 func parseTagsFlag(raw string) []string {
@@ -210,6 +210,18 @@ func parseTagsFlag(raw string) []string {
 		}
 	}
 	return tags
+}
+
+func isTerminalReader(in io.ReadCloser) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (fi.Mode() & os.ModeCharDevice) != 0
 }
 
 func isPipedStdin(in io.ReadCloser) bool {
@@ -242,7 +254,6 @@ func _new(in io.ReadCloser, out io.Writer, args []string) (err error) {
 		return err
 	}
 
-	lineCount := countSnippetLines()
 	nonInteractive := config.Flag.Description != ""
 
 	if len(args) > 0 {
@@ -251,6 +262,10 @@ func _new(in io.ReadCloser, out io.Writer, args []string) (err error) {
 			fmt.Fprintf(color.Output, "%s %s\n", color.HiYellowString("Command>"), command)
 		}
 	} else if config.Flag.UseEditor {
+		lineCount, err := countSnippetLines()
+		if err != nil {
+			return err
+		}
 		// Create and save empty snippet
 		newSnippet := snippet.SnippetInfo{
 			Description: config.Flag.Description,
@@ -265,7 +280,7 @@ func _new(in io.ReadCloser, out io.Writer, args []string) (err error) {
 		}
 
 		return createAndEditSnippet(newSnippet, snippets, lineCount+3)
-	} else if !config.Flag.UseMultiLine && (isPipedStdin(in) || nonInteractive) {
+	} else if !config.Flag.UseMultiLine && (isPipedStdin(in) || (nonInteractive && !isTerminalReader(in))) {
 		data, readErr := io.ReadAll(in)
 		if readErr != nil {
 			return readErr
@@ -274,6 +289,8 @@ func _new(in io.ReadCloser, out io.Writer, args []string) (err error) {
 		if command == "" {
 			return errors.New("command cannot be empty")
 		}
+	} else if nonInteractive && isTerminalReader(in) && !config.Flag.UseMultiLine {
+		return errors.New("command is required when using -d without piped stdin (pass COMMAND as argument or pipe via stdin)")
 	} else {
 		if config.Flag.UseMultiLine {
 			command, err = scanMultiLine(
@@ -340,7 +357,7 @@ func _new(in io.ReadCloser, out io.Writer, args []string) (err error) {
 		return err
 	}
 
-	if config.Conf.Gist.AutoSync {
+	if config.Conf.IsAutoSyncEnabled() {
 		filePath, err := path.NewAbsolutePath(filename)
 		if err != nil {
 			return err

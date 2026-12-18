@@ -2,12 +2,15 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/knqyf263/pet/config"
 	"github.com/knqyf263/pet/dialog"
+	"github.com/knqyf263/pet/path"
 	"github.com/knqyf263/pet/snippet"
 )
 
@@ -16,8 +19,8 @@ type uiMode int
 const (
 	modeBrowse uiMode = iota
 	modeParams
-	modeNew
 	modeConfirmDelete
+	modeEditError
 )
 
 type focusPane int
@@ -25,7 +28,6 @@ type focusPane int
 const (
 	focusList focusPane = iota
 	focusCategories
-	focusPreview
 )
 
 type whichKeyKind int
@@ -40,13 +42,29 @@ const (
 type Options struct {
 	InitialTag string
 	Query      string
+	SortBy     string
+	SyncFunc   func() error
 }
 
 type paramField struct {
-	spec       dialog.ParamSpec
-	input      textinput.Model
+	spec             dialog.ParamSpec
+	input            textinput.Model
+	candidates       []string
+	candIdx          int
+	loading          bool
+	userEdited       bool
+	untrustedSkipped bool
+}
+
+type dynamicParamLoadedMsg struct {
+	session    int
+	fieldIdx   int
 	candidates []string
-	candIdx    int
+	err        error
+}
+
+type syncDoneMsg struct {
+	err error
 }
 
 // Model is the root Bubble Tea model for the Yazi-style pet TUI.
@@ -57,6 +75,7 @@ type Model struct {
 	whichKey  whichKeyKind
 	width     int
 	height    int
+	shortCwd  string
 	statusMsg string
 	statusErr bool
 
@@ -68,11 +87,12 @@ type Model struct {
 	catSearchInput textinput.Model
 	catSearching   bool
 
-	filtered []snippet.SnippetInfo
-	frecency *snippet.FrecencyStore
-	sortMode SortMode
-	cursor   int
-	scroll   int
+	filtered      []snippet.SnippetInfo
+	frecency      *snippet.FrecencyStore
+	sortMode      SortMode
+	cursor        int
+	scroll        int
+	previewScroll int
 
 	// Multi-select map keyed by snippet.SnippetKey
 	selected map[string]snippet.SnippetInfo
@@ -89,22 +109,31 @@ type Model struct {
 	findOrigin   int
 
 	// Parameter form state
-	paramTarget snippet.SnippetInfo
-	paramAction Action
-	paramFields []paramField
-	paramFocus  int
+	paramTargets []snippet.SnippetInfo
+	paramTarget  snippet.SnippetInfo
+	paramAction  Action
+	paramFields  []paramField
+	paramFocus   int
+	paramSession int
 
-	// New snippet form state (0: Command, 1: Description, 2: Tags)
-	newInputs [3]textinput.Model
-	newFocus  int
-
-	// Right-pane Vim-style inline editor state
-	editor previewEditor
+	// Pending external single-snippet edit/new retry state (when edited TOML fails validation)
+	editRetry *pendingEditRetry
 
 	// Delete confirmation targets (single or batch)
 	deleteTargets []snippet.SnippetInfo
 
 	result Result
+}
+
+func computeShortCwd() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(cwd, home) {
+		return "~" + strings.TrimPrefix(cwd, home)
+	}
+	return cwd
 }
 
 // NewModel builds an initialized three-column Yazi-style TUI Model.
@@ -134,42 +163,25 @@ func NewModel(snippets []snippet.SnippetInfo, frec *snippet.FrecencyStore, opts 
 	}
 
 	m := Model{
-		opts:        opts,
-		mode:        modeBrowse,
-		focus:       focusList,
-		width:       114,
-		height:      30,
+		opts:           opts,
+		mode:           modeBrowse,
+		focus:          focusList,
+		width:          114,
+		height:         30,
+		shortCwd:       computeShortCwd(),
 		allSnippets:    snippets,
 		allCategories:  cats,
 		categories:     cats,
 		catCursor:      catIdx,
 		catSearchInput: csi,
-		frecency:    frec,
-		sortMode:    SortFrecency,
-		selected:    make(map[string]snippet.SnippetInfo),
-		searchInput: si,
-		findInput:   fi,
+		frecency:       frec,
+		sortMode:       SortModeFromConfig(opts.SortBy),
+		selected:       make(map[string]snippet.SnippetInfo),
+		searchInput:    si,
+		findInput:      fi,
 	}
-	m.initNewInputs()
 	m.refreshFiltered()
 	return m
-}
-
-func (m *Model) initNewInputs() {
-	cmdIn := textinput.New()
-	cmdIn.Placeholder = "e.g. git checkout <branch=$(git branch --format='%(refname:short)')>"
-	cmdIn.CharLimit = 1024
-
-	descIn := textinput.New()
-	descIn.Placeholder = "Short description (required)"
-	descIn.CharLimit = 256
-
-	tagIn := textinput.New()
-	tagIn.Placeholder = "Tags (space or comma separated, optional)"
-	tagIn.CharLimit = 256
-
-	m.newInputs = [3]textinput.Model{cmdIn, descIn, tagIn}
-	m.newFocus = 0
 }
 
 // Result returns the action chosen by the user when the TUI exited.
@@ -191,18 +203,61 @@ func (m Model) activeCategory() Category {
 	return m.categories[m.catCursor]
 }
 
+func snippetVisibleTags(s snippet.SnippetInfo) []string {
+	var out []string
+	for _, t := range s.Tag {
+		t = strings.TrimSpace(t)
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func snippetRowHeight(s snippet.SnippetInfo) int {
+	if len(snippetVisibleTags(s)) > 0 {
+		return 2
+	}
+	return 1
+}
+
+func (m Model) millerInnerHeight() int {
+	h := m.height
+	if h < 16 {
+		h = 16
+	}
+	bodyH := h - 2
+	if bodyH < 10 {
+		bodyH = 10
+	}
+	return bodyH - 2
+}
+
 func (m *Model) listViewportHeight() int {
-	h := m.height - 6
+	h := m.millerInnerHeight()
 	if m.searching || m.searchInput.Value() != "" {
 		h -= 2
 	}
 	if m.finding && m.findPane == focusList {
 		h -= 2
 	}
-	if h < 4 {
-		h = 4
+	if h < 2 {
+		h = 2
 	}
 	return h
+}
+
+func (m *Model) catHasVisibleSeparator(vh int) bool {
+	end := m.catScroll + vh
+	if end > len(m.categories) {
+		end = len(m.categories)
+	}
+	for i := m.catScroll + 1; i < end; i++ {
+		if m.categories[i].Kind == CategoryTag && m.categories[i-1].Kind != CategoryTag {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Model) catViewportHeight() int {
@@ -213,6 +268,9 @@ func (m *Model) catViewportHeight() int {
 	if m.finding && m.findPane == focusCategories {
 		h -= 2
 	}
+	if h > 4 && m.catHasVisibleSeparator(h) {
+		h--
+	}
 	if h < 4 {
 		h = 4
 	}
@@ -221,13 +279,27 @@ func (m *Model) catViewportHeight() int {
 
 func (m *Model) ensureCursorVisible() {
 	vh := m.listViewportHeight()
-	if m.cursor < m.scroll {
-		m.scroll = m.cursor
-	} else if m.cursor >= m.scroll+vh {
-		m.scroll = m.cursor - vh + 1
-	}
-	if m.scroll < 0 {
+	if len(m.filtered) == 0 {
 		m.scroll = 0
+	} else {
+		if m.scroll < 0 {
+			m.scroll = 0
+		}
+		if m.scroll >= len(m.filtered) {
+			m.scroll = len(m.filtered) - 1
+		}
+		if m.cursor < m.scroll {
+			m.scroll = m.cursor
+		} else {
+			usedLines := 0
+			for i := m.scroll; i <= m.cursor && i < len(m.filtered); i++ {
+				usedLines += snippetRowHeight(m.filtered[i])
+			}
+			for usedLines > vh && m.scroll < m.cursor {
+				usedLines -= snippetRowHeight(m.filtered[m.scroll])
+				m.scroll++
+			}
+		}
 	}
 
 	ch := m.catViewportHeight()
@@ -297,7 +369,25 @@ func (m *Model) refreshFiltered() {
 	if m.cursor < 0 {
 		m.cursor = 0
 	}
+	m.previewScroll = 0
 	m.ensureCursorVisible()
+}
+
+func (m *Model) maybeSyncMainFile(modifiedFile string) tea.Cmd {
+	if m.opts.SyncFunc == nil {
+		return nil
+	}
+	if modifiedFile != "" {
+		mainAbs, err1 := path.NewAbsolutePath(config.Conf.General.SnippetFile)
+		modAbs, err2 := path.NewAbsolutePath(modifiedFile)
+		if err1 == nil && err2 == nil && filepath.Clean(mainAbs.Get()) != filepath.Clean(modAbs.Get()) {
+			return nil
+		}
+	}
+	fn := m.opts.SyncFunc
+	return func() tea.Msg {
+		return syncDoneMsg{err: fn()}
+	}
 }
 
 func (m *Model) reloadSnippetsFromDisk() {
@@ -351,69 +441,121 @@ func (m *Model) triggerAction(act Action) tea.Cmd {
 	// If multiple items are selected via Space, run/copy them in batch
 	if len(m.selected) > 0 {
 		items := m.selectedListOrdered()
-		if len(items) == 1 {
-			return m.beginParamsOrFinish(items[0], act)
-		}
-		cmds := make([]string, 0, len(items))
-		for _, item := range items {
-			cmds = append(cmds, dialog.UnescapeParams(item.Command))
-		}
-		m.result = Result{
-			Action:   act,
-			Snippet:  items[0],
-			Snippets: items,
-			Command:  strings.Join(cmds, "; "),
-		}
-		return tea.Quit
+		return m.beginParamsOrFinishMany(items, act)
 	}
 
 	if len(m.filtered) == 0 {
 		return nil
 	}
-	return m.beginParamsOrFinish(m.filtered[m.cursor], act)
+	return m.beginParamsOrFinishMany([]snippet.SnippetInfo{m.filtered[m.cursor]}, act)
 }
 
-func (m *Model) beginParamsOrFinish(target snippet.SnippetInfo, act Action) tea.Cmd {
-	specs := dialog.ParseParams(target.Command)
+func (m *Model) beginParamsOrFinishMany(targets []snippet.SnippetInfo, act Action) tea.Cmd {
+	if len(targets) == 0 {
+		return nil
+	}
+	rawCmds := make([]string, len(targets))
+	allTrusted := true
+	for i, t := range targets {
+		rawCmds[i] = t.Command
+		if !snippet.IsSnippetTrusted(t) {
+			allTrusted = false
+		}
+	}
+	specs := dialog.MergeParamSpecs(rawCmds)
 	if len(specs) == 0 {
+		unescaped := make([]string, len(targets))
+		for i, t := range targets {
+			unescaped[i] = dialog.UnescapeParams(t.Command)
+		}
 		m.result = Result{
 			Action:   act,
-			Snippet:  target,
-			Snippets: []snippet.SnippetInfo{target},
-			Command:  dialog.UnescapeParams(target.Command),
+			Snippet:  targets[0],
+			Snippets: targets,
+			Command:  strings.Join(unescaped, "; "),
 		}
 		return tea.Quit
 	}
 
+	m.paramSession++
+	session := m.paramSession
 	fields := make([]paramField, len(specs))
+	var asyncCmds []tea.Cmd
+	asyncCmds = append(asyncCmds, textinput.Blink)
+	skippedUntrusted := false
+
 	for i, sp := range specs {
-		defVal, cands := dialog.ResolveSpecCandidates(sp)
+		defVal, cands := dialog.ResolveSpecStatic(sp)
 		ti := textinput.New()
 		ti.SetValue(defVal)
 		ti.CharLimit = 1024
+		ti.Width = maxInt(20, m.width-10)
 		if sp.Optional {
 			ti.Placeholder = "(optional)"
+		}
+		loading := false
+		untrustedSkip := false
+		if sp.DynamicCmd != "" {
+			if allTrusted {
+				loading = true
+				ti.Placeholder = "loading candidates..."
+				idx := i
+				dynCmd := sp.DynamicCmd
+				asyncCmds = append(asyncCmds, func() tea.Msg {
+					resolved, err := dialog.ResolveDynamicCandidates(dynCmd)
+					return dynamicParamLoadedMsg{
+						session:    session,
+						fieldIdx:   idx,
+						candidates: resolved,
+						err:        err,
+					}
+				})
+			} else {
+				untrustedSkip = true
+				skippedUntrusted = true
+				ti.Placeholder = "(untrusted .pet.toml: dynamic command skipped)"
+			}
 		}
 		if i == 0 {
 			ti.Focus()
 		}
 		fields[i] = paramField{
-			spec:       sp,
-			input:      ti,
-			candidates: cands,
-			candIdx:    0,
+			spec:             sp,
+			input:            ti,
+			candidates:       cands,
+			candIdx:          0,
+			loading:          loading,
+			untrustedSkipped: untrustedSkip,
 		}
 	}
 
-	m.paramTarget = target
+	m.paramTargets = targets
+	m.paramTarget = targets[0]
 	m.paramAction = act
 	m.paramFields = fields
 	m.paramFocus = 0
 	m.mode = modeParams
 	m.whichKey = whichKeyNone
-	m.statusMsg = ""
-	m.statusErr = false
-	return textinput.Blink
+	if skippedUntrusted {
+		m.statusMsg = "Untrusted .pet.toml: dynamic $(cmd) skipped · press 't' in browse to trust"
+		m.statusErr = true
+	} else {
+		m.statusMsg = ""
+		m.statusErr = false
+	}
+	return tea.Batch(asyncCmds...)
+}
+
+func (m Model) previewParamCommand() string {
+	params := m.currentParamMap()
+	if len(m.paramTargets) <= 1 {
+		return dialog.ApplyParams(m.paramTarget.Command, params)
+	}
+	parts := make([]string, len(m.paramTargets))
+	for i, t := range m.paramTargets {
+		parts[i] = dialog.ApplyParams(t.Command, params)
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (m Model) currentParamMap() map[string]string {
@@ -523,6 +665,41 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.ensureCursorVisible()
+		inW := maxInt(20, m.width-10)
+		for i := range m.paramFields {
+			m.paramFields[i].input.Width = inW
+		}
+		return m, nil
+	case singleEditDoneMsg:
+		return m, m.handleSingleEditDone(msg)
+	case fullFileEditDoneMsg:
+		return m, m.handleFullFileEditDone(msg)
+	case dynamicParamLoadedMsg:
+		if m.mode == modeParams && msg.session == m.paramSession && msg.fieldIdx >= 0 && msg.fieldIdx < len(m.paramFields) {
+			f := &m.paramFields[msg.fieldIdx]
+			f.loading = false
+			if msg.err == nil && len(msg.candidates) > 0 {
+				f.candidates = msg.candidates
+				if !f.userEdited && strings.TrimSpace(f.input.Value()) == "" {
+					f.input.SetValue(msg.candidates[0])
+					f.input.CursorEnd()
+				}
+			}
+			if f.spec.Optional {
+				f.input.Placeholder = "(optional)"
+			} else {
+				f.input.Placeholder = ""
+			}
+		}
+		return m, nil
+	case syncDoneMsg:
+		if msg.err != nil {
+			m.statusMsg = fmt.Sprintf("Sync failed: %v", msg.err)
+			m.statusErr = true
+		} else if m.statusMsg == "Saved" || m.statusMsg == "Reloaded" || strings.HasPrefix(m.statusMsg, "Added ") || strings.HasPrefix(m.statusMsg, "Deleted ") {
+			m.statusMsg += " · synced"
+			m.statusErr = false
+		}
 		return m, nil
 	case tea.KeyMsg:
 		switch m.mode {
@@ -530,19 +707,40 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateBrowse(msg)
 		case modeParams:
 			return m.updateParams(msg)
-		case modeNew:
-			return m.updateNew(msg)
 		case modeConfirmDelete:
 			return m.updateConfirmDelete(msg)
+		case modeEditError:
+			return m.updateEditError(msg)
+		}
+	default:
+		// Forward non-key messages (e.g. cursor blink ticks) to active text inputs.
+		switch m.mode {
+		case modeBrowse:
+			if m.finding {
+				var cmd tea.Cmd
+				m.findInput, cmd = m.findInput.Update(msg)
+				return m, cmd
+			} else if m.catSearching {
+				var cmd tea.Cmd
+				m.catSearchInput, cmd = m.catSearchInput.Update(msg)
+				return m, cmd
+			} else if m.searching {
+				var cmd tea.Cmd
+				m.searchInput, cmd = m.searchInput.Update(msg)
+				return m, cmd
+			}
+		case modeParams:
+			if len(m.paramFields) > 0 {
+				var cmd tea.Cmd
+				m.paramFields[m.paramFocus].input, cmd = m.paramFields[m.paramFocus].input.Update(msg)
+				return m, cmd
+			}
 		}
 	}
 	return m, nil
 }
 
 func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	if m.focus == focusPreview {
-		return m.updatePreviewVim(msg)
-	}
 	key := msg.String()
 
 	// Yazi-style incremental find ('/' or '?') active
@@ -788,7 +986,7 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.focus == focusCategories {
 			m.focus = focusList
 		} else if m.focus == focusList && len(m.filtered) > 0 {
-			m.enterPreviewEditor()
+			return m, m.launchSingleSnippetEdit(m.filtered[m.cursor])
 		}
 	case "j", "down":
 		if m.focus == focusCategories {
@@ -801,6 +999,7 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		} else if len(m.filtered) > 0 {
 			m.cursor = (m.cursor + 1) % len(m.filtered)
+			m.previewScroll = 0
 			m.ensureCursorVisible()
 		}
 	case "k", "up":
@@ -814,7 +1013,15 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		} else if len(m.filtered) > 0 {
 			m.cursor = (m.cursor - 1 + len(m.filtered)) % len(m.filtered)
+			m.previewScroll = 0
 			m.ensureCursorVisible()
+		}
+	case "J", "ctrl+d":
+		m.previewScroll += 3
+	case "K", "ctrl+u":
+		m.previewScroll -= 3
+		if m.previewScroll < 0 {
+			m.previewScroll = 0
 		}
 	case "G":
 		if m.focus == focusCategories {
@@ -824,6 +1031,7 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		} else if len(m.filtered) > 0 {
 			m.cursor = len(m.filtered) - 1
+			m.previewScroll = 0
 			m.ensureCursorVisible()
 		}
 	case "g":
@@ -903,19 +1111,37 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.triggerAction(ActionExec)
 	case "y", "c":
+		if m.focus == focusCategories {
+			return m, nil
+		}
 		return m, m.triggerAction(ActionClip)
 	case "e":
+		if m.focus == focusCategories {
+			return m, nil
+		}
 		if len(m.filtered) > 0 {
-			m.result = Result{
-				Action:  ActionEdit,
-				Snippet: m.filtered[m.cursor],
+			return m, m.launchFullFileEdit(m.filtered[m.cursor])
+		}
+	case "t":
+		if m.focus == focusList && len(m.filtered) > 0 {
+			cur := m.filtered[m.cursor]
+			if IsProjectSnippet(cur) && !snippet.IsSnippetTrusted(cur) {
+				if err := snippet.TrustProjectFile(cur.Filename); err != nil {
+					m.statusMsg = fmt.Sprintf("Trust failed: %v", err)
+					m.statusErr = true
+				} else {
+					m.statusMsg = fmt.Sprintf("Trusted %s", filepath.Base(cur.Filename))
+					m.statusErr = false
+				}
 			}
-			return m, tea.Quit
 		}
 	case "p":
 		m.result = Result{Action: ActionPrev}
 		return m, tea.Quit
 	case "d":
+		if m.focus == focusCategories {
+			return m, nil
+		}
 		if len(m.selected) > 0 {
 			m.deleteTargets = m.selectedListOrdered()
 			m.mode = modeConfirmDelete
@@ -926,11 +1152,7 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = ""
 		}
 	case "a":
-		m.initNewInputs()
-		m.newInputs[0].Focus()
-		m.mode = modeNew
-		m.statusMsg = ""
-		return m, textinput.Blink
+		return m, m.launchNewSnippetEdit()
 	}
 	return m, nil
 }
@@ -959,117 +1181,59 @@ func (m Model) updateParams(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "down":
-		f := &m.paramFields[m.paramFocus]
-		if len(f.candidates) > 1 {
-			f.candIdx = (f.candIdx + 1) % len(f.candidates)
-			f.input.SetValue(f.candidates[f.candIdx])
-			f.input.CursorEnd()
+		if len(m.paramFields) > 0 {
+			f := &m.paramFields[m.paramFocus]
+			if len(f.candidates) > 1 {
+				f.candIdx = (f.candIdx + 1) % len(f.candidates)
+				f.input.SetValue(f.candidates[f.candIdx])
+				f.input.CursorEnd()
+				f.userEdited = true
+			}
 		}
 		return m, nil
 	case "up":
-		f := &m.paramFields[m.paramFocus]
-		if len(f.candidates) > 1 {
-			f.candIdx = (f.candIdx - 1 + len(f.candidates)) % len(f.candidates)
-			f.input.SetValue(f.candidates[f.candIdx])
-			f.input.CursorEnd()
+		if len(m.paramFields) > 0 {
+			f := &m.paramFields[m.paramFocus]
+			if len(f.candidates) > 1 {
+				f.candIdx = (f.candIdx - 1 + len(f.candidates)) % len(f.candidates)
+				f.input.SetValue(f.candidates[f.candIdx])
+				f.input.CursorEnd()
+				f.userEdited = true
+			}
 		}
 		return m, nil
 	case "ctrl+u":
-		m.paramFields[m.paramFocus].input.SetValue("")
+		if len(m.paramFields) > 0 {
+			m.paramFields[m.paramFocus].input.SetValue("")
+			m.paramFields[m.paramFocus].userEdited = true
+		}
 		return m, nil
 	case "enter":
 		params := m.currentParamMap()
-		expanded := dialog.ApplyParams(m.paramTarget.Command, params)
+		expanded := m.previewParamCommand()
+		targets := m.paramTargets
+		if len(targets) == 0 {
+			targets = []snippet.SnippetInfo{m.paramTarget}
+		}
 		m.result = Result{
 			Action:   m.paramAction,
 			Snippet:  m.paramTarget,
-			Snippets: []snippet.SnippetInfo{m.paramTarget},
+			Snippets: targets,
 			Command:  expanded,
 			Params:   params,
 		}
 		return m, tea.Quit
 	}
 
-	var cmd tea.Cmd
-	m.paramFields[m.paramFocus].input, cmd = m.paramFields[m.paramFocus].input.Update(msg)
-	return m, cmd
-}
-
-func (m Model) updateNew(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := msg.String()
-	switch key {
-	case "ctrl+c":
-		m.result = Result{Action: ActionNone}
-		return m, tea.Quit
-	case "esc":
-		m.mode = modeBrowse
-		return m, nil
-	case "tab", "down":
-		m.newInputs[m.newFocus].Blur()
-		m.newFocus = (m.newFocus + 1) % len(m.newInputs)
-		m.newInputs[m.newFocus].Focus()
-		return m, nil
-	case "shift+tab", "up":
-		m.newInputs[m.newFocus].Blur()
-		m.newFocus = (m.newFocus - 1 + len(m.newInputs)) % len(m.newInputs)
-		m.newInputs[m.newFocus].Focus()
-		return m, nil
-	case "enter":
-		if m.newFocus < len(m.newInputs)-1 {
-			m.newInputs[m.newFocus].Blur()
-			m.newFocus++
-			m.newInputs[m.newFocus].Focus()
-			return m, nil
-		}
-		cmdVal := strings.TrimSpace(m.newInputs[0].Value())
-		descVal := strings.TrimSpace(m.newInputs[1].Value())
-		tagRaw := strings.TrimSpace(m.newInputs[2].Value())
-		if cmdVal == "" || descVal == "" {
-			m.statusMsg = "Command and Description are required"
-			m.statusErr = true
-			return m, nil
-		}
-		var tags []string
-		if tagRaw != "" {
-			for _, f := range strings.FieldsFunc(tagRaw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
-				if f = strings.TrimSpace(f); f != "" {
-					tags = append(tags, f)
-				}
-			}
-		}
-		var existing snippet.Snippets
-		if err := existing.Load(false); err != nil {
-			m.statusMsg = fmt.Sprintf("Save failed: %v", err)
-			m.statusErr = true
-			return m, nil
-		}
-		for _, s := range existing.Snippets {
-			if s.Description == descVal {
-				m.statusMsg = fmt.Sprintf("Snippet [%s] already exists", descVal)
-				m.statusErr = true
-				return m, nil
-			}
-		}
-		existing.Snippets = append(existing.Snippets, snippet.SnippetInfo{
-			Filename:    config.Conf.General.SnippetFile,
-			Description: descVal,
-			Command:     cmdVal,
-			Tag:         tags,
-		})
-		if err := existing.Save(); err != nil {
-			m.statusMsg = fmt.Sprintf("Save failed: %v", err)
-			m.statusErr = true
-			return m, nil
-		}
-		m.mode = modeBrowse
-		m.statusMsg = fmt.Sprintf("Added [%s]", descVal)
-		m.statusErr = false
-		m.reloadSnippetsFromDisk()
+	if len(m.paramFields) == 0 {
 		return m, nil
 	}
-
+	before := m.paramFields[m.paramFocus].input.Value()
 	var cmd tea.Cmd
-	m.newInputs[m.newFocus], cmd = m.newInputs[m.newFocus].Update(msg)
+	m.paramFields[m.paramFocus].input, cmd = m.paramFields[m.paramFocus].input.Update(msg)
+	if m.paramFields[m.paramFocus].input.Value() != before {
+		m.paramFields[m.paramFocus].userEdited = true
+	}
 	return m, cmd
 }
 
@@ -1077,13 +1241,17 @@ func (m Model) updateConfirmDelete(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "y", "Y", "enter":
 		deleted := 0
+		var syncCmd tea.Cmd
 		for _, target := range m.deleteTargets {
 			if err := snippet.DeleteFromFile(target); err != nil {
 				m.statusMsg = fmt.Sprintf("Delete failed: %v", err)
 				m.statusErr = true
 				m.mode = modeBrowse
 				m.reloadSnippetsFromDisk()
-				return m, nil
+				return m, syncCmd
+			}
+			if syncCmd == nil {
+				syncCmd = m.maybeSyncMainFile(target.Filename)
 			}
 			deleted++
 		}
@@ -1091,11 +1259,38 @@ func (m Model) updateConfirmDelete(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.statusErr = false
 		m.mode = modeBrowse
 		m.reloadSnippetsFromDisk()
+		return m, syncCmd
 	case "n", "N", "esc", "q":
 		m.mode = modeBrowse
 		m.statusMsg = "Canceled"
 		m.statusErr = false
 	case "ctrl+c":
+		m.result = Result{Action: ActionNone}
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m Model) updateEditError(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "e", "l", "enter", "y", "Y":
+		if m.editRetry != nil {
+			return m, m.reopenSingleSnippetEdit(m.editRetry)
+		}
+		m.mode = modeBrowse
+	case "esc", "q", "n", "N":
+		if m.editRetry != nil {
+			_ = os.Remove(m.editRetry.tmpPath)
+			m.editRetry = nil
+		}
+		m.mode = modeBrowse
+		m.statusMsg = "Discarded edit"
+		m.statusErr = false
+	case "ctrl+c":
+		if m.editRetry != nil {
+			_ = os.Remove(m.editRetry.tmpPath)
+			m.editRetry = nil
+		}
 		m.result = Result{Action: ActionNone}
 		return m, tea.Quit
 	}

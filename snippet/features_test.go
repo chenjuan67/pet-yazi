@@ -165,3 +165,66 @@ func TestDeleteFromFile(t *testing.T) {
 	require.NoError(t, loaded2.Load(false))
 	assert.Empty(t, loaded2.Snippets)
 }
+
+func TestTrustProjectFile_HashInvalidationAndRevoke(t *testing.T) {
+	trustFile := filepath.Join(t.TempDir(), "trusted.json")
+	t.Setenv("PET_TRUST_FILE", trustFile)
+
+	projDir := t.TempDir()
+	projFile := filepath.Join(projDir, ProjectSnippetFileName)
+	require.NoError(t, os.WriteFile(projFile, []byte("[[Snippets]]\nDescription = \"a\"\ncommand = \"echo 1\"\n"), 0o600))
+
+	// Global file is always trusted; project .pet.toml starts untrusted
+	assert.True(t, IsProjectFileTrusted(filepath.Join(projDir, "snippet.toml")))
+	assert.False(t, IsProjectFileTrusted(projFile))
+
+	// Trust project file
+	require.NoError(t, TrustProjectFile(projFile))
+	assert.True(t, IsProjectFileTrusted(projFile))
+
+	// Modifying file invalidates trust (SHA-256 mismatch)
+	require.NoError(t, os.WriteFile(projFile, []byte("[[Snippets]]\nDescription = \"a\"\ncommand = \"echo evil\"\n"), 0o600))
+	assert.False(t, IsProjectFileTrusted(projFile))
+
+	// Re-trust then revoke
+	require.NoError(t, TrustProjectFile(projFile))
+	assert.True(t, IsProjectFileTrusted(projFile))
+	require.NoError(t, UntrustProjectFile(projFile))
+	assert.False(t, IsProjectFileTrusted(projFile))
+}
+
+func TestUpdateInFile_DuplicateCheckAndFrecencyMigration(t *testing.T) {
+	frecFile := filepath.Join(t.TempDir(), "frecency.json")
+	t.Setenv("PET_FRECENCY_FILE", frecFile)
+
+	tmpDir := t.TempDir()
+	file := filepath.Join(tmpDir, "snippets.toml")
+	s1 := SnippetInfo{Filename: file, Description: "first", Command: "echo 1"}
+	s2 := SnippetInfo{Filename: file, Description: "second", Command: "echo 2"}
+	createSnippetFile(t, file, &Snippets{Snippets: []SnippetInfo{s1, s2}})
+
+	require.NoError(t, RecordUsage(s1))
+	require.NoError(t, RecordUsage(s1))
+
+	// Renaming s1 to duplicate description "second" must fail
+	dup := s1
+	dup.Description = "second"
+	assert.Error(t, UpdateInFile(s1, dup))
+
+	// Renaming s1 to unique description migrates its frecency entry
+	updated := s1
+	updated.Description = "first-renamed"
+	updated.Command = "echo 1-new"
+	require.NoError(t, UpdateInFile(s1, updated))
+
+	store, err := LoadFrecency()
+	require.NoError(t, err)
+	assert.Equal(t, 0, store.Entries[SnippetKey(s1)].Count)
+	assert.Equal(t, 2, store.Entries[SnippetKey(updated)].Count)
+
+	// Deleting removes frecency entry
+	require.NoError(t, DeleteFromFile(updated))
+	store2, err := LoadFrecency()
+	require.NoError(t, err)
+	assert.Equal(t, 0, store2.Entries[SnippetKey(updated)].Count)
+}

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -87,9 +86,23 @@ func (s SortMode) Label() string {
 	}
 }
 
+// SortModeFromConfig maps config.toml's sortby value to a TUI SortMode.
+func SortModeFromConfig(sortBy string) SortMode {
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "description", "+description", "-description":
+		return SortDescription
+	case "command", "+command", "-command":
+		return SortCommand
+	case "recency", "+recency", "-recency":
+		return SortRecency
+	default:
+		return SortFrecency
+	}
+}
+
 // IsProjectSnippet returns true when the snippet comes from a project-level .pet.toml file.
 func IsProjectSnippet(s snippet.SnippetInfo) bool {
-	return filepath.Base(s.Filename) == snippet.ProjectSnippetFileName
+	return snippet.IsProjectSnippetFile(s.Filename)
 }
 
 // BuildCategories aggregates virtual scopes and all unique #tags with counts.
@@ -263,9 +276,23 @@ func FilterAndSort(
 			return strings.ToLower(matched[i].Command) < strings.ToLower(matched[j].Command)
 		})
 	case SortRecency:
-		// Preserve file load order (newest appended last -> reverse for most recent first)
-		for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
-			matched[i], matched[j] = matched[j], matched[i]
+		// Sort by original load order descending (newest appended last -> first).
+		// If LoadIndex was not populated (e.g. in-memory test fixtures), reverse slice order.
+		hasLoadIdx := false
+		for _, s := range matched {
+			if s.LoadIndex != 0 {
+				hasLoadIdx = true
+				break
+			}
+		}
+		if hasLoadIdx {
+			sort.SliceStable(matched, func(i, j int) bool {
+				return matched[i].LoadIndex > matched[j].LoadIndex
+			})
+		} else {
+			for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
+				matched[i], matched[j] = matched[j], matched[i]
+			}
 		}
 	}
 
@@ -276,11 +303,13 @@ func fuzzySubsequence(haystack, needle string) bool {
 	if needle == "" {
 		return true
 	}
+	hRunes := []rune(haystack)
+	nRunes := []rune(needle)
 	ni := 0
-	for hi := 0; hi < len(haystack) && ni < len(needle); hi++ {
-		if haystack[hi] == needle[ni] {
+	for hi := 0; hi < len(hRunes) && ni < len(nRunes); hi++ {
+		if hRunes[hi] == nRunes[ni] {
 			ni++
 		}
 	}
-	return ni == len(needle)
+	return ni == len(nRunes)
 }

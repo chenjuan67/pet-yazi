@@ -1,7 +1,6 @@
 package snippet
 
 import (
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,26 +10,29 @@ import (
 
 var tomlRegEx = regexp.MustCompile(`^.+\.(toml)$`)
 
-// getFiles returns a list of files in the specified directory.
-func getFiles(dir string) (fileList []string) {
+// getFiles returns a list of TOML files in the specified directory.
+func getFiles(dir string) ([]string, error) {
 	absPath, err := path.NewAbsolutePath(dir)
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 
+	var fileList []string
 	err = filepath.Walk(
 		absPath.Get(),
-		func(p string, f os.FileInfo, err error) error {
-			if err == nil && tomlRegEx.MatchString(f.Name()) {
+		func(p string, f os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if !f.IsDir() && tomlRegEx.MatchString(f.Name()) {
 				fileList = append(fileList, p)
 			}
 			return nil
 		},
 	)
-
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 
-	return fileList
+	return fileList, nil
 }

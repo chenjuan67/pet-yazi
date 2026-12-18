@@ -46,9 +46,10 @@ func _prev(in io.ReadCloser, out io.Writer) error {
 					return err
 				}
 			} else {
-				dialog.GenerateParamsLayoutWithSpecs(specs, rec.RawCommand)
-				command = dialog.FinalCommand
-				filled = dialog.FinalParams
+				command, filled, err = dialog.PromptParamsTUI(specs, rec.RawCommand, true)
+				if err != nil {
+					return err
+				}
 			}
 			rec.Command = command
 			rec.Params = filled

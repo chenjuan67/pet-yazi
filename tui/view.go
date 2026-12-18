@@ -2,15 +2,13 @@ package tui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-runewidth"
 	"github.com/knqyf263/pet/dialog"
 	"github.com/knqyf263/pet/snippet"
+	"github.com/mattn/go-runewidth"
 )
 
 var (
@@ -54,19 +52,6 @@ var (
 				Italic(true).
 				Foreground(lipgloss.Color("213")).
 				Background(lipgloss.Color("236"))
-
-	// Middle-column tag pill badge on cursor rows (dark pill + bright magenta/violet italic)
-	styleCursorActiveTag = lipgloss.NewStyle().
-				Bold(true).
-				Italic(true).
-				Foreground(lipgloss.Color("213")).
-				Background(lipgloss.Color("235"))
-
-	styleCursorInactiveTag = lipgloss.NewStyle().
-				Bold(true).
-				Italic(true).
-				Foreground(lipgloss.Color("213")).
-				Background(lipgloss.Color("238"))
 
 	styleSelectMark = lipgloss.NewStyle().
 			Bold(true).
@@ -156,8 +141,6 @@ var (
 		Bold(true)
 )
 
-var paramHighlightRe = regexp.MustCompile(`<[^<>]+>`)
-
 func (m Model) View() string {
 	w := m.width
 	if w < 72 {
@@ -179,10 +162,10 @@ func (m Model) View() string {
 	switch m.mode {
 	case modeParams:
 		body = m.renderParamsView(w, bodyH)
-	case modeNew:
-		body = m.renderNewView(w, bodyH)
 	case modeConfirmDelete:
 		body = m.renderDeleteView(w, bodyH)
+	case modeEditError:
+		body = m.renderEditErrorView(w, bodyH)
 	default:
 		body = m.renderMillerColumns(w, bodyH)
 	}
@@ -191,13 +174,9 @@ func (m Model) View() string {
 }
 
 func (m Model) renderTopBar(width int) string {
-	cwd, _ := os.Getwd()
-	shortCwd := cwd
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(cwd, home) {
-		shortCwd = "~" + strings.TrimPrefix(cwd, home)
-	}
+	shortCwd := m.shortCwd
 
-	right := styleTopMeta.Render("Enter:put  x:run  f:filter  /:find  n/N:next  g:goto  s:sort  a:new  y:copy  d:del")
+	right := styleTopMeta.Render("Enter:put  x:run  l:edit  f:filter  /:find  g:goto  s:sort  a:new  y:copy  d:del")
 	metaText := "  " + shortCwd + "  ›  " + m.activeCategory().Label()
 	left := styleTopPath.Render("pet") + styleTopMeta.Render(metaText)
 	space := width - lipgloss.Width(left) - lipgloss.Width(right)
@@ -213,22 +192,27 @@ func (m Model) renderTopBar(width int) string {
 	return lipgloss.NewStyle().MaxWidth(width).Render(left + strings.Repeat(" ", space) + right)
 }
 
-func (m Model) renderMillerColumns(width, height int) string {
+func computeColumnWidths(width int) (leftW, midW, rightW int) {
 	// 3 columns: Left 21%, Middle 41%, Right 38% (sum strictly equals width)
-	leftW := width * 21 / 100
-	midW := width * 41 / 100
+	leftW = width * 21 / 100
+	midW = width * 41 / 100
 	if leftW < 18 {
 		leftW = 18
 	}
 	if midW < 28 {
 		midW = 28
 	}
-	rightW := width - leftW - midW
+	rightW = width - leftW - midW
 	if rightW < 22 {
 		rightW = 22
 		midW = maxInt(20, width-leftW-rightW)
 		leftW = maxInt(14, width-midW-rightW)
 	}
+	return leftW, midW, rightW
+}
+
+func (m Model) renderMillerColumns(width, height int) string {
+	leftW, midW, rightW := computeColumnWidths(width)
 
 	leftBox := m.renderCategoriesCol(leftW-2, height-2)
 	midBox := m.renderSnippetsCol(midW-2, height-2)
@@ -332,6 +316,7 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 		contentW = 16
 	}
 
+	availLines := innerH
 	if m.searching || m.searchInput.Value() != "" {
 		prefix := styleDim.Render("f ")
 		if m.searching {
@@ -339,6 +324,7 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 		}
 		b.WriteString(lipgloss.NewStyle().MaxWidth(contentW).Render(prefix+m.searchInput.View()) + "\n")
 		b.WriteString(styleDim.Render(strings.Repeat("─", contentW)) + "\n")
+		availLines -= 2
 	}
 	if m.finding && m.findPane == focusList {
 		prompt := "/ "
@@ -347,20 +333,29 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 		}
 		b.WriteString(lipgloss.NewStyle().MaxWidth(contentW).Render(styleParamToken.Render(prompt)+m.findInput.View()) + "\n")
 		b.WriteString(styleDim.Render(strings.Repeat("─", contentW)) + "\n")
+		availLines -= 2
+	}
+	if availLines < 1 {
+		availLines = 1
 	}
 
-	listH := m.listViewportHeight()
 	if len(m.filtered) == 0 {
 		b.WriteString(styleDim.Render("No snippets in this view.\nPress 'a' to add one."))
 	} else {
-		end := m.scroll + listH
-		if end > len(m.filtered) {
-			end = len(m.filtered)
-		}
-		for i := m.scroll; i < end; i++ {
+		var rows []string
+		usedLines := 0
+		for i := m.scroll; i < len(m.filtered); i++ {
 			s := m.filtered[i]
-			_, isSel := m.selected[snippet.SnippetKey(s)]
+			tags := snippetVisibleTags(s)
+			rowH := 1
+			if len(tags) > 0 {
+				rowH = 2
+			}
+			if usedLines > 0 && usedLines+rowH > availLines {
+				break
+			}
 
+			_, isSel := m.selected[snippet.SnippetKey(s)]
 			mark := " "
 			if isSel {
 				mark = "▎"
@@ -372,62 +367,14 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 
 			avail := contentW - 3
 			descStr := truncateWidth(s.Description, avail)
-			descW := runewidth.StringWidth(descStr)
-			var pillLabels []string
-			pillsW := 0
-			if len(s.Tag) > 0 && runewidth.StringWidth(s.Description) <= avail {
-				rem := avail - descW - 1
-				for _, t := range s.Tag {
-					t = strings.TrimSpace(t)
-					if t == "" {
-						continue
-					}
-					sepW := 0
-					if len(pillLabels) > 0 {
-						sepW = 1
-					}
-					need := sepW + runewidth.StringWidth(t) + 2
-					if need <= rem {
-						pillLabels = append(pillLabels, " "+t+" ")
-						pillsW += need
-						rem -= need
-					} else if rem >= sepW+4 {
-						shortT := truncateWidth(t, rem-sepW-2)
-						pill := " " + shortT + " "
-						pillLabels = append(pillLabels, pill)
-						pillsW += sepW + runewidth.StringWidth(pill)
-						break
-					} else {
-						break
-					}
-				}
-			}
 
+			// Line 1: Description (cursor highlight applies ONLY to this line)
 			if i == m.cursor {
 				baseSt := styleCursorInactive
-				tagSt := styleCursorInactiveTag
 				if m.focus == focusList {
 					baseSt = styleCursorActive
-					tagSt = styleCursorActiveTag
 				}
-				prefix := mark + proj + " " + descStr
-				if len(pillLabels) > 0 {
-					var renderedPills strings.Builder
-					for pi, pl := range pillLabels {
-						if pi > 0 {
-							renderedPills.WriteString(baseSt.Render(" "))
-						}
-						renderedPills.WriteString(tagSt.Render(pl))
-					}
-					usedW := 3 + descW + 1 + pillsW
-					trail := ""
-					if usedW < contentW {
-						trail = strings.Repeat(" ", contentW-usedW)
-					}
-					b.WriteString(baseSt.Render(prefix+" ") + renderedPills.String() + baseSt.Render(trail))
-				} else {
-					b.WriteString(baseSt.Width(contentW).Render(prefix))
-				}
+				rows = append(rows, baseSt.Width(contentW).Render(mark+proj+" "+descStr))
 			} else {
 				mStr := mark
 				if isSel {
@@ -441,23 +388,63 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 				if m.findQuery != "" && m.findPane == focusList && SnippetMatchesQuery(s, m.findQuery) {
 					descRendered = styleFindMatch.Bold(true).Render(descStr)
 				}
-				if len(pillLabels) > 0 {
-					var renderedPills strings.Builder
-					for pi, pl := range pillLabels {
-						if pi > 0 {
+				rows = append(rows, mStr+pStr+" "+descRendered)
+			}
+			usedLines++
+
+			// Line 2: Tags on their own indented line (never highlighted by cursor bar)
+			if len(tags) > 0 && usedLines < availLines {
+				tagPrefix := "   "
+				if isSel {
+					tagPrefix = styleSelectMark.Render("▎") + "  "
+				}
+				tagAvail := contentW - 3
+				var renderedPills strings.Builder
+				rem := tagAvail
+				shown := 0
+				for ti, t := range tags {
+					sepW := 0
+					if shown > 0 {
+						sepW = 1
+					}
+					moreReserve := 0
+					if ti < len(tags)-1 {
+						moreReserve = len(fmt.Sprintf(" +%d", len(tags)-ti-1))
+					}
+					pillText := " " + t + " "
+					pillW := runewidth.StringWidth(pillText)
+					if sepW+pillW+moreReserve <= rem {
+						if shown > 0 {
 							renderedPills.WriteByte(' ')
 						}
-						renderedPills.WriteString(styleTagPill.Render(pl))
+						renderedPills.WriteString(styleTagPill.Render(pillText))
+						rem -= sepW + pillW
+						shown++
+					} else if shown == 0 && rem >= 4 {
+						maxT := rem - moreReserve - 2
+						if maxT < 2 {
+							maxT = rem - 2
+						}
+						shortPill := " " + truncateWidth(t, maxT) + " "
+						renderedPills.WriteString(styleTagPill.Render(shortPill))
+						rem -= runewidth.StringWidth(shortPill)
+						shown++
+						break
+					} else {
+						break
 					}
-					b.WriteString(mStr + pStr + " " + descRendered + " " + renderedPills.String())
-				} else {
-					b.WriteString(mStr + pStr + " " + descRendered)
 				}
-			}
-			if i < end-1 {
-				b.WriteString("\n")
+				if shown < len(tags) {
+					more := fmt.Sprintf(" +%d", len(tags)-shown)
+					if runewidth.StringWidth(more) <= rem {
+						renderedPills.WriteString(styleDim.Render(more))
+					}
+				}
+				rows = append(rows, tagPrefix+renderedPills.String())
+				usedLines++
 			}
 		}
+		b.WriteString(strings.Join(rows, "\n"))
 	}
 
 	st := stylePane
@@ -468,9 +455,6 @@ func (m Model) renderSnippetsCol(innerW, innerH int) string {
 }
 
 func (m Model) renderPreviewCol(innerW, innerH int) string {
-	if m.focus == focusPreview {
-		return m.renderPreviewEditor(innerW, innerH)
-	}
 	contentW := innerW - 2
 	if contentW < 16 {
 		contentW = 16
@@ -485,6 +469,9 @@ func (m Model) renderPreviewCol(innerW, innerH int) string {
 		var metaParts []string
 		if IsProjectSnippet(s) {
 			metaParts = append(metaParts, styleProjectBadge.Render("[.pet.toml]"))
+			if !snippet.IsSnippetTrusted(s) {
+				metaParts = append(metaParts, styleErr.Render("[untrusted · t]"))
+			}
 		}
 		if s.Filename != "" {
 			metaParts = append(metaParts, styleDim.Render(truncateWidth(filepath.Base(s.Filename), maxInt(8, contentW-14))))
@@ -588,9 +575,19 @@ func (m Model) renderPreviewCol(innerW, innerH int) string {
 		}
 		bodyStr = strings.Join(bodyLines, "\n") + "\n" + wkBox
 	} else if len(bodyLines) > innerH && innerH > 0 {
-		bodyLines = bodyLines[:innerH]
-		bodyLines[innerH-1] = styleDim.Render("… (more)")
-		bodyStr = strings.Join(bodyLines, "\n")
+		scroll := m.previewScroll
+		maxScroll := len(bodyLines) - innerH
+		if scroll > maxScroll {
+			scroll = maxScroll
+		}
+		if scroll < 0 {
+			scroll = 0
+		}
+		visible := append([]string{}, bodyLines[scroll:scroll+innerH]...)
+		if scroll+innerH < len(bodyLines) {
+			visible[innerH-1] = styleDim.Render(truncateWidth("… (more · J/K scroll)", contentW))
+		}
+		bodyStr = strings.Join(visible, "\n")
 	}
 
 	return stylePane.Width(innerW).MaxWidth(innerW + 2).Height(innerH).MaxHeight(innerH + 2).Render(bodyStr)
@@ -627,9 +624,13 @@ func (m Model) renderParamsView(width, height int) string {
 	case ActionClip:
 		actLabel = "Yank to Clipboard"
 	}
-	b.WriteString(styleLabel.Render(fmt.Sprintf("Parameters (%s) — %s", actLabel, m.paramTarget.Description)) + "\n\n")
+	titleDesc := m.paramTarget.Description
+	if len(m.paramTargets) > 1 {
+		titleDesc = fmt.Sprintf("%d selected snippets", len(m.paramTargets))
+	}
+	b.WriteString(styleLabel.Render(fmt.Sprintf("Parameters (%s) — %s", actLabel, titleDesc)) + "\n\n")
 
-	preview := dialog.ApplyParams(m.paramTarget.Command, m.currentParamMap())
+	preview := m.previewParamCommand()
 	b.WriteString(styleDim.Render("Live Command Preview") + "\n")
 	boxW := maxInt(20, innerW)
 	b.WriteString(styleCommandBox.Width(boxW).MaxWidth(boxW).Render(hardWrapPlain(preview, maxInt(10, boxW-2))) + "\n\n")
@@ -639,7 +640,11 @@ func (m Model) renderParamsView(width, height int) string {
 		if f.spec.Optional {
 			label += " (optional)"
 		}
-		if len(f.candidates) > 1 {
+		if f.loading {
+			label += "  [loading...]"
+		} else if f.untrustedSkipped {
+			label += "  [untrusted: skipped]"
+		} else if len(f.candidates) > 1 {
 			label += fmt.Sprintf("  [↑/↓ %d/%d]", f.candIdx+1, len(f.candidates))
 		}
 		if i == m.paramFocus {
@@ -650,23 +655,6 @@ func (m Model) renderParamsView(width, height int) string {
 		b.WriteString("  " + f.input.View() + "\n\n")
 	}
 
-	return stylePaneFocused.Width(width - 2).Height(height - 2).Render(b.String())
-}
-
-func (m Model) renderNewView(width, height int) string {
-	var b strings.Builder
-	b.WriteString(styleLabel.Render("Add New Snippet") + "\n")
-	b.WriteString(styleDim.Render("Supports <param=default>, <opt?>, <multi=|_a_||_b_|>, and <dyn=$(cmd)>") + "\n\n")
-
-	labels := [3]string{"Command", "Description", "Tags"}
-	for i, lbl := range labels {
-		if i == m.newFocus {
-			b.WriteString(styleLabel.Render("▸ "+lbl) + "\n")
-		} else {
-			b.WriteString(styleDim.Render("  "+lbl) + "\n")
-		}
-		b.WriteString("  " + m.newInputs[i].View() + "\n\n")
-	}
 	return stylePaneFocused.Width(width - 2).Height(height - 2).Render(b.String())
 }
 
@@ -684,21 +672,35 @@ func (m Model) renderDeleteView(width, height int) string {
 	return stylePaneFocused.Width(width - 2).Height(height - 2).Render(b.String())
 }
 
+func (m Model) renderEditErrorView(width, height int) string {
+	innerW := maxInt(24, width-6)
+	var b strings.Builder
+	title := "Invalid Edited TOML"
+	if m.editRetry != nil && m.editRetry.isNew {
+		title = "Invalid New Snippet TOML"
+	}
+	b.WriteString(styleErr.Render(title) + "\n\n")
+	if m.editRetry != nil {
+		if !m.editRetry.isNew && m.editRetry.orig.Description != "" {
+			b.WriteString(styleDim.Render("Snippet: ") + styleLabel.Render(m.editRetry.orig.Description) + "\n")
+		}
+		b.WriteString(styleDim.Render("Temp file: ") + styleDim.Render(m.editRetry.tmpPath) + "\n\n")
+		b.WriteString(styleErr.Render(hardWrapPlain(m.editRetry.errMsg, innerW)) + "\n\n")
+	}
+	b.WriteString("Original snippet file was NOT modified.\n")
+	b.WriteString("Press [e/Enter] to reopen in editor and fix, or [Esc/q] to discard.")
+	return stylePaneFocused.Width(width - 2).Height(height - 2).Render(b.String())
+}
+
 func (m Model) renderStatusBar(width int) string {
 	var modePill string
 	switch {
 	case m.mode == modeParams:
 		modePill = styleModeSrc.Render("PRM")
-	case m.mode == modeNew:
-		modePill = styleModeSrc.Render("NEW")
 	case m.mode == modeConfirmDelete:
 		modePill = styleModeSel.Render("DEL")
-	case m.focus == focusPreview && m.editor.mode == vimInsert:
-		modePill = styleModeSrc.Render("V-I")
-	case m.focus == focusPreview && m.editor.mode == vimCommand:
-		modePill = styleModeSel.Render("V-C")
-	case m.focus == focusPreview:
-		modePill = styleModeNor.Render("V-N")
+	case m.mode == modeEditError:
+		modePill = styleModeSel.Render("ERR")
 	case m.finding:
 		modePill = styleModeSel.Render("FND")
 	case m.searching || m.catSearching:
@@ -766,9 +768,10 @@ func hardWrapHighlightedCommand(cmd string, maxW int) string {
 			outLines = append(outLines, "")
 			continue
 		}
-		// Split rawLine into (plain / param) spans, further splitting plain spans at spaces
+		// Split rawLine into (plain / param) spans using the real parameter token scanner
+		// so escaped \<...\> is never highlighted and nested $(...) stays intact.
 		var tokens []cmdSpan
-		matches := paramHighlightRe.FindAllStringIndex(rawLine, -1)
+		matches := dialog.ScanParamRanges(rawLine)
 		pos := 0
 		addPlain := func(seg string) {
 			for len(seg) > 0 {

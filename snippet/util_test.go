@@ -54,7 +54,10 @@ func TestGetFiles(t *testing.T) {
 	os.Create(filepath.Join(subdir, "06-unrelated.yaml"))
 
 	t.Run("success - returns list of toml files in a directory", func(t *testing.T) {
-		got := getFiles(testDataPath)
+		got, err := getFiles(testDataPath)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 		want := []string{
 			filepath.Join(testDataPath, "01-snippet.toml"),
 			filepath.Join(testDataPath, "03-snippet.toml"),

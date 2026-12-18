@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/atotto/clipboard"
@@ -10,6 +11,7 @@ import (
 	"github.com/knqyf263/pet/config"
 	"github.com/knqyf263/pet/path"
 	"github.com/knqyf263/pet/snippet"
+	petSync "github.com/knqyf263/pet/sync"
 	"github.com/knqyf263/pet/tui"
 	"github.com/spf13/cobra"
 )
@@ -33,9 +35,22 @@ func runTUI(cmd *cobra.Command, args []string) error {
 
 	frec, _ := snippet.LoadFrecency()
 
+	var syncFn func() error
+	if config.Conf.IsAutoSyncEnabled() {
+		syncFn = func() error {
+			absPath, err := path.NewAbsolutePath(config.Conf.General.SnippetFile)
+			if err != nil {
+				return err
+			}
+			return petSync.AutoSync(absPath)
+		}
+	}
+
 	model := tui.NewModel(snippets.Snippets, frec, tui.Options{
 		InitialTag: config.Flag.FilterTag,
 		Query:      config.Flag.Query,
+		SortBy:     config.Conf.General.SortBy,
+		SyncFunc:   syncFn,
 	})
 
 	prog := tea.NewProgram(model, tea.WithAltScreen())
@@ -59,17 +74,8 @@ func runTUI(cmd *cobra.Command, args []string) error {
 			_ = snippet.RecordUsage(res.Snippet)
 		}
 
-		_ = snippet.SaveLastExec(snippet.LastExec{
-			Description: res.Snippet.Description,
-			RawCommand:  res.Snippet.Command,
-			Command:     res.Command,
-			Params:      res.Params,
-			Shell:       res.Snippet.Shell,
-			WorkDir:     res.Snippet.WorkDir,
-			ExecutedAt:  time.Now().UTC(),
-		})
-
 		// Hand command back to parent shell to place into the prompt buffer without executing.
+		// Note: Do not overwrite last_exec.json here since the command has not been executed yet.
 		if tuiCmdFile != "" {
 			return os.WriteFile(tuiCmdFile, []byte("INSERT\n"+res.Command+"\n"), 0o600)
 		}
@@ -84,26 +90,43 @@ func runTUI(cmd *cobra.Command, args []string) error {
 			_ = snippet.RecordUsage(res.Snippet)
 		}
 
-		_ = snippet.SaveLastExec(snippet.LastExec{
-			Description: res.Snippet.Description,
-			RawCommand:  res.Snippet.Command,
-			Command:     res.Command,
-			Params:      res.Params,
-			Shell:       res.Snippet.Shell,
-			WorkDir:     res.Snippet.WorkDir,
-			ExecutedAt:  time.Now().UTC(),
-		})
+		isBatch := len(res.Snippets) > 1
+		var shellOverride []string
+		var workDir string
+		if !isBatch {
+			workDir = res.Snippet.WorkDir
+			// Only honor custom shell override for trusted snippet sources.
+			if snippet.IsSnippetTrusted(res.Snippet) {
+				shellOverride = res.Snippet.Shell
+			}
+			_ = snippet.SaveLastExec(snippet.LastExec{
+				Description: res.Snippet.Description,
+				RawCommand:  res.Snippet.Command,
+				Command:     res.Command,
+				Params:      res.Params,
+				Shell:       shellOverride,
+				WorkDir:     workDir,
+				ExecutedAt:  time.Now().UTC(),
+			})
+		} else {
+			_ = snippet.SaveLastExec(snippet.LastExec{
+				RawCommand: res.Command,
+				Command:    res.Command,
+				Params:     res.Params,
+				ExecutedAt: time.Now().UTC(),
+			})
+		}
 
 		// When launched via the `p` shell wrapper (--cmd-file), hand the command back
 		// to the parent shell so `cd`/`export` take effect and it enters shell history.
-		if tuiCmdFile != "" && len(res.Snippet.Shell) == 0 && res.Snippet.WorkDir == "" {
+		if tuiCmdFile != "" && len(shellOverride) == 0 && workDir == "" {
 			return os.WriteFile(tuiCmdFile, []byte("EXEC\n"+res.Command+"\n"), 0o600)
 		}
 
 		if !config.Flag.Silent {
 			fmt.Fprintf(os.Stdout, "> %s\n", res.Command)
 		}
-		return runWithOptions(res.Command, os.Stdin, os.Stdout, res.Snippet.Shell, res.Snippet.WorkDir)
+		return runWithOptions(res.Command, os.Stdin, os.Stdout, shellOverride, workDir)
 
 	case tui.ActionClip:
 		for _, s := range res.Snippets {
@@ -127,11 +150,22 @@ func runTUI(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		return editFile(config.Conf.General.Editor, absPath, 1)
+		before := fileContent(absPath)
+		if err := editFile(config.Conf.General.Editor, absPath, 1); err != nil {
+			return err
+		}
+		if before != fileContent(absPath) && config.Conf.IsAutoSyncEnabled() {
+			if mainAbs, err := path.NewAbsolutePath(config.Conf.General.SnippetFile); err == nil {
+				if filepath.Clean(mainAbs.Get()) == filepath.Clean(absPath.Get()) {
+					return petSync.AutoSync(mainAbs)
+				}
+			}
+		}
+		return nil
 
 	case tui.ActionPrev:
 		if tuiCmdFile != "" {
-			if rec, err := snippet.LoadLastExec(); err == nil && len(rec.Shell) == 0 && rec.WorkDir == "" {
+			if rec, err := snippet.LoadLastExec(); err == nil && rec.Command != "" && len(rec.Shell) == 0 && rec.WorkDir == "" {
 				return os.WriteFile(tuiCmdFile, []byte("EXEC\n"+rec.Command+"\n"), 0o600)
 			}
 		}
@@ -143,7 +177,6 @@ func runTUI(cmd *cobra.Command, args []string) error {
 
 func init() {
 	RootCmd.AddCommand(tuiCmd)
-	tuiCmd.Flags().StringVar(&tuiCmdFile, "cmd-file", "", "Write the selected command to this file for shell wrapper execution")
 	tuiCmd.Flags().StringVarP(&config.Flag.Query, "query", "q", "", "Initial search query")
 	tuiCmd.Flags().StringVarP(&config.Flag.FilterTag, "tag", "t", "", "Initial tag category to focus")
 	tuiCmd.Flags().BoolVarP(&config.Flag.Silent, "silent", "s", false, "Suppress command header before executing")

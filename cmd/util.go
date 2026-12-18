@@ -128,15 +128,17 @@ func filterSnippets(options []string, tag string, raw bool) ([]SelectedSnippet, 
 		var filledParams map[string]string
 
 		if len(specs) > 0 {
+			allowDynamic := snippet.IsSnippetTrusted(snippetInfo)
 			if config.Flag.InlineParams || config.Conf.General.InlineParams {
-				finalCmd, filledParams, err = dialog.PromptParamsInline(specs, snippetInfo.Command, os.Stdin, os.Stderr)
+				finalCmd, filledParams, err = dialog.PromptParamsInlineWithOptions(specs, snippetInfo.Command, os.Stdin, os.Stderr, allowDynamic)
 				if err != nil {
 					return nil, err
 				}
 			} else {
-				dialog.GenerateParamsLayoutWithSpecs(specs, snippetInfo.Command)
-				finalCmd = dialog.FinalCommand
-				filledParams = dialog.FinalParams
+				finalCmd, filledParams, err = dialog.PromptParamsTUI(specs, snippetInfo.Command, allowDynamic)
+				if err != nil {
+					return nil, err
+				}
 			}
 		} else {
 			finalCmd = dialog.UnescapeParams(snippetInfo.Command)

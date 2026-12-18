@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,7 +10,6 @@ import (
 
 	"github.com/knqyf263/pet/path"
 	"github.com/pelletier/go-toml"
-	"github.com/pkg/errors"
 )
 
 // Conf is global config variable
@@ -100,6 +100,18 @@ type FlagConfig struct {
 	WorkDir      string
 }
 
+// IsAutoSyncEnabled returns true when AutoSync is enabled for the active backend.
+func (cfg *Config) IsAutoSyncEnabled() bool {
+	switch cfg.General.Backend {
+	case "gitlab":
+		return cfg.GitLab.AutoSync
+	case "ghe":
+		return cfg.GHEGist.AutoSync
+	default:
+		return cfg.Gist.AutoSync
+	}
+}
+
 // Load loads a config toml
 func (cfg *Config) Load(filePath path.AbsolutePath) error {
 	_, err := os.Stat(filePath.Get())
@@ -124,20 +136,16 @@ func (cfg *Config) Load(filePath path.AbsolutePath) error {
 		return err
 	}
 
-	f, err := os.Create(filePath.Get())
-	if err != nil {
-		return err
-	}
-
 	dir, err := GetDefaultConfigDir()
 	if err != nil {
-		return errors.Wrap(err, "Failed to get the default config directory")
+		return fmt.Errorf("failed to get the default config directory: %w", err)
 	}
 
 	cfg.General.SnippetFile = filepath.Join(dir, "snippet.toml")
-	_, err = os.Create(cfg.General.SnippetFile)
-	if err != nil {
-		return errors.Wrap(err, "Failed to create a snippet file")
+	if _, statErr := os.Stat(cfg.General.SnippetFile); os.IsNotExist(statErr) {
+		if err := path.WriteFileAtomic(cfg.General.SnippetFile, nil, 0o600); err != nil {
+			return fmt.Errorf("failed to create a snippet file: %w", err)
+		}
 	}
 
 	cfg.General.Editor = os.Getenv("EDITOR")
@@ -160,7 +168,11 @@ func (cfg *Config) Load(filePath path.AbsolutePath) error {
 	cfg.GitLab.FileName = "pet-snippet.toml"
 	cfg.GitLab.Visibility = "private"
 
-	return toml.NewEncoder(f).Encode(cfg)
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(cfg); err != nil {
+		return err
+	}
+	return path.WriteFileAtomic(filePath.Get(), buf.Bytes(), 0o600)
 }
 
 // GetDefaultConfigDir returns the default config directory *in absolute format*.

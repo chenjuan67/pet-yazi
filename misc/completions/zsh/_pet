@@ -1,24 +1,37 @@
-#compdef pet
+#compdef pet pet-yazi
 # vim: ft=zsh
+# Tip: You can also generate fresh completions directly via: pet completion zsh
 
 _pet () {
     local -a _1st_arguments
     _1st_arguments=(
+    'clip:Copy the selected commands'
+    'completion:Generate shell completion scripts'
     'configure:Edit config file'
+    'delete:Delete selected snippet(s)'
     'edit:Edit snippet file'
     'exec:Run the selected commands'
     'help:Help about any command'
+    'init:Print shell wrapper function p for seamless TUI launch'
     'list:Show all snippets'
     'new:Create a new snippet'
+    'prev:Re-run the last executed snippet'
+    'rm:Delete selected snippet(s)'
     'search:Search snippets'
     'sync:Sync snippets'
+    'trust:Trust (or untrust) a project-level .pet.toml file'
+    'tui:Launch the Yazi-style three-column interactive TUI'
     'version:Print the version number'
     )
 
     _arguments \
-        '(--help)--help[show this help message]' \
+        '(--help -h)'{--help,-h}'[show this help message]' \
         '(--config)--config=[config file (default is $HOME/.config/pet/config.toml)]' \
         '(--debug)--debug[debug mode]' \
+        '(--cmd-file)--cmd-file=[write selected command to file for shell wrapper]' \
+        '(-q --query)'{-q,--query}'=[Initial search query]' \
+        '(-t --tag)'{-t,--tag}'=[Initial tag filter]' \
+        '(-s --silent)'{-s,--silent}'[Suppress command header before executing]' \
         '*:: :->subcmds' \
         && return 0
 
@@ -28,9 +41,55 @@ _pet () {
     fi
 
     case "$words[1]" in
-        ("configure"|"edit"|"version")
+        ("configure"|"version"|"sync")
+            _arguments '(- :)'{-h,--help}'[Show this help and exit]' && return 0
+            ;;
+        ("edit")
             _arguments \
                 '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(-q --query)'{-q,--query}'=[Initial value for query]' \
+                '(-t --tag)'{-t,--tag}'=[Filter tag]' \
+                && return 0
+            ;;
+        ("tui")
+            _arguments \
+                '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(-q --query)'{-q,--query}'=[Initial search query]' \
+                '(-t --tag)'{-t,--tag}'=[Initial tag category to focus]' \
+                '(-s --silent)'{-s,--silent}'[Suppress command header before executing]' \
+                && return 0
+            ;;
+        ("init")
+            _arguments \
+                '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(--name)--name=[Shell wrapper function name]' \
+                '(--bin)--bin=[Binary name or path invoked by the wrapper]' \
+                '1:shell:(zsh bash fish pwsh)' \
+                && return 0
+            ;;
+        ("trust")
+            _arguments \
+                '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(--revoke)--revoke[Revoke trust for the specified .pet.toml]' \
+                '1:file:_files' \
+                && return 0
+            ;;
+        ("delete"|"rm")
+            _arguments \
+                '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(--color)--color[Enable colorized output (only fzf)]' \
+                '(-q --query)'{-q,--query}'=[Initial value for query]' \
+                '(-t --tag)'{-t,--tag}'=[Filter tag]' \
+                '(-f --force)'{-f,--force}'[Delete without confirmation prompt]' \
+                && return 0
+            ;;
+        ("prev")
+            _arguments \
+                '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(-p --print)'{-p,--print}'[Print the last executed command without running it]' \
+                '(-s --silent)'{-s,--silent}'[Suppress the command header output]' \
+                '(-e --edit-params)'{-e,--edit-params}'[Re-prompt for parameters before running]' \
+                '(--inline-params)--inline-params[Prompt for parameters inline]' \
                 && return 0
             ;;
         ("exec")
@@ -38,32 +97,56 @@ _pet () {
                 '(- :)'{-h,--help}'[Show this help and exit]' \
                 '(--color)--color[Enable colorized output (only fzf)]' \
                 '(-q --query)'{-q,--query}'=[Initial value for query]' \
+                '(-t --tag)'{-t,--tag}'=[Filter tag]' \
+                '(-s --silent)'{-s,--silent}'[Suppress the command output]' \
+                '(--inline-params)--inline-params[Prompt for parameters inline]' \
+                && return 0
+            ;;
+        ("clip")
+            _arguments \
+                '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(--raw)--raw[Output raw command without parameter dialog]' \
+                '(--command)--command[Display snippets in one line]' \
+                '(-d --delimiter)'{-d,--delimiter}'=[Command delimiter]' \
+                '(-q --query)'{-q,--query}'=[Initial value for query]' \
+                '(-t --tag)'{-t,--tag}'=[Filter tag]' \
+                '(--inline-params)--inline-params[Prompt for parameters inline]' \
                 && return 0
             ;;
         ("list")
             _arguments \
                 '(- :)'{-h,--help}'[Show this help and exit]' \
                 '(--oneline)--oneline[Display snippets in one line]' \
+                '(-t --tags)'{-t,--tags}'=[Filter by comma-separated tags]' \
+                '(--json)--json[Output snippets as JSON]' \
+                '(--yaml)--yaml[Output snippets as YAML]' \
+                '(-o --output)'{-o,--output}'=[Output format]:format:(text json yaml)' \
                 && return 0
             ;;
         ("new")
             _arguments \
                 '(- :)'{-h,--help}'[Show this help and exit]' \
-                '(-t --tag)'{-t,--tag}'=[Display tag prompt (delimiter: space)]' \
+                '(-t --tag)'{-t,--tag}'[Display tag prompt]' \
+                '(-d --description)'{-d,--description}'=[Snippet description]' \
+                '(--tags)--tags=[Comma or space separated tags]' \
+                '(--shell)--shell=[Per-snippet shell override]' \
+                '(--workdir)--workdir=[Per-snippet working directory override]' \
+                '(-m --multiline)'{-m,--multiline}'[Enter multiline snippet]' \
+                '(-e --editor)'{-e,--editor}'[Use editor to create snippet]' \
                 && return 0
             ;;
         ("search")
             _arguments \
                 '(- :)'{-h,--help}'[Show this help and exit]' \
+                '(--raw)--raw[Output raw command without parameter dialog]' \
                 '(--color)--color[Enable colorized output (only fzf)]' \
-                '(-d --delimiter)'{-d,--delimiter}'[Use delim as the command delimiter character (default "; ")]' \
+                '(-d --delimiter)'{-d,--delimiter}'=[Command delimiter]' \
                 '(-q --query)'{-q,--query}'=[Initial value for query]' \
-                && return 0
-            ;;
-        ("sync")
-            _arguments \
-                '(- :)'{-h,--help}'[Show this help and exit]' \
-                '(-u --upload)'{-u,--upload}'[Upload snippets to gist]' \
+                '(-t --tag)'{-t,--tag}'=[Filter tag]' \
+                '(--inline-params)--inline-params[Prompt for parameters inline]' \
+                '(--json)--json[Output selected snippets as JSON]' \
+                '(--yaml)--yaml[Output selected snippets as YAML]' \
+                '(-o --output)'{-o,--output}'=[Output format]:format:(text json yaml)' \
                 && return 0
             ;;
         ("help")

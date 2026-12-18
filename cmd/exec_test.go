@@ -13,6 +13,9 @@ import (
 )
 
 func setupTestConfig(t *testing.T) (string, func()) {
+	origConf := config.Conf
+	origFlag := config.Flag
+
 	// Setup temporary directory for config
 	tempDir, err := os.MkdirTemp("", "testdata")
 	if err != nil {
@@ -32,12 +35,15 @@ func setupTestConfig(t *testing.T) (string, func()) {
 
 	// Mock configuration
 	config.Conf.General.SnippetFile = tempSnippetFile
+	config.Conf.General.DisableProjectSnippets = true
 
-	// Set SelectCmd to a valid command with piping
-	config.Conf.General.SelectCmd = "fzf"
+	// Simulate an empty/canceled interactive selection without attaching to /dev/tty.
+	config.Conf.General.SelectCmd = "false"
 
 	// Return cleanup function
 	return tempDir, func() {
+		config.Conf = origConf
+		config.Flag = origFlag
 		os.RemoveAll(tempDir)
 	}
 }

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -407,7 +408,166 @@ func TestModel_YaziFindAndJumpNextPrev(t *testing.T) {
 	assert.Contains(t, m.activeCategory().Name, "docker")
 }
 
-func TestModel_RightPaneVimEditorAndJKEscape(t *testing.T) {
+func TestFormatAndParseSnippetTOML(t *testing.T) {
+	orig := snippet.SnippetInfo{
+		Filename:    "/tmp/snippet.toml",
+		Description: "pio run",
+		Command:     "pio run -t compiledb",
+		Tag:         []string{"pio", "run"},
+	}
+
+	rendered := formatSnippetTOML(orig)
+	assert.Contains(t, rendered, "[[snippets]]")
+	assert.Contains(t, rendered, `  description = "pio run"`)
+	assert.Contains(t, rendered, `  command = "pio run -t compiledb"`)
+	assert.Contains(t, rendered, `  tag = ["pio", "run"]`)
+
+	parsed, err := parseSnippetTOML(rendered, orig)
+	require.NoError(t, err)
+	assert.Equal(t, orig, parsed)
+
+	// Round-trip tricky strings: quotes, backslashes, multiline, CJK, shell & workdir
+	tricky := snippet.SnippetInfo{
+		Filename:    "/tmp/snippet.toml",
+		Description: `构建 "项目" \ 路径`,
+		Command:     "echo \"hello\"\necho \"\"\"triple\"\"\"\necho \"end\"",
+		Tag:         []string{"中文", "go"},
+		Shell:       []string{"bash", "-c"},
+		WorkDir:     "/tmp/work",
+		Output:      "ok\ndone",
+	}
+	parsedTricky, err := parseSnippetTOML(formatSnippetTOML(tricky), tricky)
+	require.NoError(t, err)
+	assert.Equal(t, tricky, parsedTricky)
+
+	// Invalid TOML syntax must fail
+	_, err = parseSnippetTOML("[[snippets]]\n  description = \"unclosed", orig)
+	assert.Error(t, err)
+
+	// Unknown field typo must fail (no silent data loss)
+	_, err = parseSnippetTOML("[[snippets]]\n  description = \"a\"\n  commnd = \"echo 1\"\n", orig)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown field")
+
+	// Wrong type (tag as string instead of array) must fail
+	_, err = parseSnippetTOML("[[snippets]]\n  description = \"a\"\n  command = \"echo 1\"\n  tag = \"ops\"\n", orig)
+	assert.Error(t, err)
+
+	// Multiple [[snippets]] entries must fail
+	_, err = parseSnippetTOML("[[snippets]]\n  description = \"a\"\n  command = \"1\"\n[[snippets]]\n  description = \"b\"\n  command = \"2\"\n", orig)
+	assert.Error(t, err)
+
+	// Empty required fields must fail
+	_, err = parseSnippetTOML("[[snippets]]\n  description = \"\"\n  command = \"echo 1\"\n", orig)
+	assert.Error(t, err)
+}
+
+func TestModel_ExternalSingleSnippetEditFlow(t *testing.T) {
+	origConf := config.Conf
+	defer func() { config.Conf = origConf }()
+
+	tmpDir := t.TempDir()
+	snippetFile := filepath.Join(tmpDir, "snippet.toml")
+	origSnip := snippet.SnippetInfo{
+		Filename:    snippetFile,
+		Description: "old desc",
+		Command:     "echo old",
+		Tag:         []string{"demo"},
+	}
+	initial := &snippet.Snippets{Snippets: []snippet.SnippetInfo{origSnip}}
+	config.Conf.General.SnippetFile = snippetFile
+	config.Conf.General.DisableProjectSnippets = true
+	config.Conf.General.Editor = "vim"
+	require.NoError(t, initial.Save())
+
+	synced := false
+	m := NewModel(initial.Snippets, nil, Options{
+		SyncFunc: func() error {
+			synced = true
+			return nil
+		},
+	})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
+	m = u.(Model)
+
+	// Press 'l' from middle column -> returns ExecProcess cmd (stays in browse mode)
+	u, launchCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	m = u.(Model)
+	assert.NotNil(t, launchCmd)
+	assert.Equal(t, modeBrowse, m.mode)
+
+	// 1. Unchanged temp file -> removes temp file & reports "No changes"
+	origText := formatSnippetTOML(origSnip) + "\n"
+	unchangedTmp := filepath.Join(tmpDir, "unchanged.toml")
+	require.NoError(t, os.WriteFile(unchangedTmp, []byte(origText), 0o600))
+	u, cmd := m.Update(singleEditDoneMsg{orig: origSnip, origText: origText, tmpPath: unchangedTmp})
+	m = u.(Model)
+	assert.Nil(t, cmd)
+	assert.Equal(t, "No changes", m.statusMsg)
+	assert.False(t, m.statusErr)
+	_, statErr := os.Stat(unchangedTmp)
+	assert.True(t, os.IsNotExist(statErr), "temp file should be cleaned up when unchanged")
+
+	// 2. Invalid TOML -> enters modeEditError, preserves temp file, leaves original snippet file untouched
+	badTmp := filepath.Join(tmpDir, "bad.toml")
+	require.NoError(t, os.WriteFile(badTmp, []byte("[[snippets]]\n  description = \"unclosed\n"), 0o600))
+	u, _ = m.Update(singleEditDoneMsg{orig: origSnip, origText: origText, tmpPath: badTmp})
+	m = u.(Model)
+	assert.Equal(t, modeEditError, m.mode)
+	assert.True(t, m.statusErr)
+	require.NotNil(t, m.editRetry)
+	assert.Contains(t, m.View(), "Invalid Edited TOML")
+	_, statErr = os.Stat(badTmp)
+	assert.NoError(t, statErr, "temp file must be preserved on validation failure so user can re-edit")
+
+	// Pressing 'e' in modeEditError returns reopen ExecProcess cmd
+	u, reopenCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	m = u.(Model)
+	assert.NotNil(t, reopenCmd)
+
+	// 3. Fix temp file to valid TOML -> saves atomically, deletes temp file, reloads, triggers sync
+	validEdited := "[[snippets]]\n  description = \"new desc\"\n  command = \"echo new\"\n  tag = [\"demo\", \"updated\"]\n"
+	require.NoError(t, os.WriteFile(badTmp, []byte(validEdited), 0o600))
+	u, syncCmd := m.Update(singleEditDoneMsg{orig: origSnip, origText: origText, tmpPath: badTmp})
+	m = u.(Model)
+	assert.Equal(t, modeBrowse, m.mode)
+	assert.Nil(t, m.editRetry)
+	assert.Equal(t, "Saved", m.statusMsg)
+	assert.False(t, m.statusErr)
+	_, statErr = os.Stat(badTmp)
+	assert.True(t, os.IsNotExist(statErr), "temp file must be removed after successful save")
+	require.Len(t, m.filtered, 1)
+	assert.Equal(t, "new desc", m.filtered[0].Description)
+	assert.Equal(t, "echo new", m.filtered[0].Command)
+
+	require.NotNil(t, syncCmd)
+	u, _ = m.Update(syncCmd())
+	m = u.(Model)
+	assert.True(t, synced)
+	assert.Contains(t, m.statusMsg, "synced")
+
+	// Reload from disk independently to verify persistence
+	var reloaded snippet.Snippets
+	require.NoError(t, reloaded.Load(false))
+	require.Len(t, reloaded.Snippets, 1)
+	assert.Equal(t, "new desc", reloaded.Snippets[0].Description)
+	assert.Equal(t, []string{"demo", "updated"}, reloaded.Snippets[0].Tag)
+
+	// 4. Discarding from modeEditError cleans up temp file and returns to browse
+	discardTmp := filepath.Join(tmpDir, "discard.toml")
+	require.NoError(t, os.WriteFile(discardTmp, []byte("[[snippets]]\n  commnd = \"typo\"\n"), 0o600))
+	u, _ = m.Update(singleEditDoneMsg{orig: reloaded.Snippets[0], origText: formatSnippetTOML(reloaded.Snippets[0]), tmpPath: discardTmp})
+	m = u.(Model)
+	assert.Equal(t, modeEditError, m.mode)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(Model)
+	assert.Equal(t, modeBrowse, m.mode)
+	assert.Nil(t, m.editRetry)
+	_, statErr = os.Stat(discardTmp)
+	assert.True(t, os.IsNotExist(statErr))
+}
+
+func TestModel_ExternalFullFileEditFlow(t *testing.T) {
 	origConf := config.Conf
 	defer func() { config.Conf = origConf }()
 
@@ -415,79 +575,265 @@ func TestModel_RightPaneVimEditorAndJKEscape(t *testing.T) {
 	snippetFile := filepath.Join(tmpDir, "snippet.toml")
 	initial := &snippet.Snippets{
 		Snippets: []snippet.SnippetInfo{
-			{
-				Filename:    snippetFile,
-				Description: "old desc",
-				Command:     "echo old",
-				Tag:         []string{"demo"},
-			},
+			{Filename: snippetFile, Description: "first", Command: "echo 1"},
 		},
 	}
 	config.Conf.General.SnippetFile = snippetFile
 	config.Conf.General.DisableProjectSnippets = true
+	config.Conf.General.Editor = "vim"
 	require.NoError(t, initial.Save())
 
-	m := NewModel(initial.Snippets, nil, Options{})
+	beforeBytes, err := os.ReadFile(snippetFile)
+	require.NoError(t, err)
+
+	synced := false
+	m := NewModel(initial.Snippets, nil, Options{
+		SyncFunc: func() error {
+			synced = true
+			return nil
+		},
+	})
+
+	// Press 'e' -> launches external full-file editor without quitting TUI
+	u, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	m = u.(Model)
+	assert.NotNil(t, cmd)
+	assert.Equal(t, ActionNone, m.Result().Action)
+
+	// Simulate external editor saving an extra snippet to the file
+	updated := &snippet.Snippets{
+		Snippets: []snippet.SnippetInfo{
+			{Filename: snippetFile, Description: "first", Command: "echo 1"},
+			{Filename: snippetFile, Description: "second", Command: "echo 2"},
+		},
+	}
+	require.NoError(t, updated.Save())
+
+	u, syncCmd := m.Update(fullFileEditDoneMsg{filePath: snippetFile, before: string(beforeBytes)})
+	m = u.(Model)
+	assert.Equal(t, "Reloaded", m.statusMsg)
+	assert.Len(t, m.filtered, 2)
+	require.NotNil(t, syncCmd)
+	u, _ = m.Update(syncCmd())
+	m = u.(Model)
+	assert.True(t, synced)
+	assert.Contains(t, m.statusMsg, "synced")
+}
+
+func TestModel_ExternalNewSnippetTemplateFlow(t *testing.T) {
+	origConf := config.Conf
+	defer func() { config.Conf = origConf }()
+
+	tmpDir := t.TempDir()
+	snippetFile := filepath.Join(tmpDir, "snippet.toml")
+	initial := &snippet.Snippets{
+		Snippets: []snippet.SnippetInfo{
+			{Filename: snippetFile, Description: "existing", Command: "echo existing", Tag: []string{"pio"}},
+		},
+	}
+	config.Conf.General.SnippetFile = snippetFile
+	config.Conf.General.DisableProjectSnippets = true
+	config.Conf.General.Editor = "vim"
+	require.NoError(t, initial.Save())
+
+	// Template contains canonical fields and optional comments
+	tpl := formatNewSnippetTemplate([]string{"pio"})
+	assert.Contains(t, tpl, "[[snippets]]")
+	assert.Contains(t, tpl, `  description = ""`)
+	assert.Contains(t, tpl, `  command = ""`)
+	assert.Contains(t, tpl, `  tag = ["pio"]`)
+
+	synced := false
+	m := NewModel(initial.Snippets, nil, Options{
+		SyncFunc: func() error {
+			synced = true
+			return nil
+		},
+	})
 	u, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 28})
 	m = u.(Model)
 
-	// Press 'l' from middle column -> enters right-pane Vim Normal mode (V-N)
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'l'}})
+	// Press 'a' -> returns ExecProcess cmd
+	u, launchCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
 	m = u.(Model)
-	assert.Equal(t, focusPreview, m.focus)
-	assert.Equal(t, vimNormal, m.editor.mode)
-	assert.Contains(t, m.View(), "V-N")
+	assert.NotNil(t, launchCmd)
+	assert.Equal(t, modeBrowse, m.mode)
 
-	// Press 'c' on Description field -> clears field and enters Insert mode (V-I)
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	// 1. Unchanged template -> canceled & temp file removed
+	cancelTmp := filepath.Join(tmpDir, "new-cancel.toml")
+	require.NoError(t, os.WriteFile(cancelTmp, []byte(tpl), 0o600))
+	u, _ = m.Update(singleEditDoneMsg{isNew: true, origText: tpl, tmpPath: cancelTmp})
 	m = u.(Model)
-	assert.Equal(t, vimInsert, m.editor.mode)
-	assert.Contains(t, m.View(), "V-I")
+	assert.Equal(t, "Canceled", m.statusMsg)
+	_, statErr := os.Stat(cancelTmp)
+	assert.True(t, os.IsNotExist(statErr))
 
-	// Type "new desc" then fast "jk" -> exits Insert mode and strips trailing 'j'
-	for _, r := range "new desc" {
-		u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
-		m = u.(Model)
-	}
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	// 2. Duplicate description -> enters modeEditError & preserves temp file
+	dupTmp := filepath.Join(tmpDir, "new-dup.toml")
+	require.NoError(t, os.WriteFile(dupTmp, []byte("[[snippets]]\n  description = \"existing\"\n  command = \"echo dup\"\n  tag = [\"pio\"]\n"), 0o600))
+	u, _ = m.Update(singleEditDoneMsg{isNew: true, origText: tpl, tmpPath: dupTmp})
 	m = u.(Model)
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
-	m = u.(Model)
-	assert.Equal(t, vimNormal, m.editor.mode)
-	assert.Equal(t, "new desc", m.editor.descIn.Value())
-	assert.True(t, m.editor.dirty)
+	assert.Equal(t, modeEditError, m.mode)
+	assert.Contains(t, m.View(), "Invalid New Snippet TOML")
+	_, statErr = os.Stat(dupTmp)
+	assert.NoError(t, statErr)
 
-	// Pressing 'h' with unsaved changes stays in preview editor and warns
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	// 3. Valid new snippet (keeping template comments) -> appends, reloads, triggers sync
+	validNew := "[[snippets]]\n  description = \"pio run\"\n  command = \"pio run -t compiledb\"\n  tag = [\"pio\", \"run\"]\n  # Optional fields:\n"
+	require.NoError(t, os.WriteFile(dupTmp, []byte(validNew), 0o600))
+	u, syncCmd := m.Update(singleEditDoneMsg{isNew: true, origText: tpl, tmpPath: dupTmp})
 	m = u.(Model)
-	assert.Equal(t, focusPreview, m.focus)
-	assert.True(t, m.statusErr)
+	assert.Equal(t, modeBrowse, m.mode)
+	assert.Equal(t, "Added [pio run]", m.statusMsg)
+	assert.False(t, m.statusErr)
+	_, statErr = os.Stat(dupTmp)
+	assert.True(t, os.IsNotExist(statErr))
+	require.Len(t, m.filtered, 2)
+	assert.Equal(t, "pio run", m.filtered[m.cursor].Description)
 
-	// Verify editor view never overflows width/height
-	out := m.View()
-	lines := strings.Split(out, "\n")
-	assert.LessOrEqual(t, len(lines), 28)
-	for i, line := range lines {
-		assert.LessOrEqual(t, lipgloss.Width(line), 110, "line %d overflow", i)
-	}
-
-	// Execute ":wq" -> saves to disk and returns focus to middle column
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{':'}})
+	require.NotNil(t, syncCmd)
+	u, _ = m.Update(syncCmd())
 	m = u.(Model)
-	assert.Equal(t, vimCommand, m.editor.mode)
-	for _, r := range "wq" {
-		u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
-		m = u.(Model)
-	}
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	m = u.(Model)
-	assert.Equal(t, focusList, m.focus)
-	require.Len(t, m.filtered, 1)
-	assert.Equal(t, "new desc", m.filtered[0].Description)
+	assert.True(t, synced)
+	assert.Contains(t, m.statusMsg, "synced")
 
-	// Reload from disk independently to verify persistence
 	var reloaded snippet.Snippets
 	require.NoError(t, reloaded.Load(false))
-	require.Len(t, reloaded.Snippets, 1)
-	assert.Equal(t, "new desc", reloaded.Snippets[0].Description)
+	require.Len(t, reloaded.Snippets, 2)
+	assert.Equal(t, "pio run", reloaded.Snippets[1].Description)
+	assert.Equal(t, []string{"pio", "run"}, reloaded.Snippets[1].Tag)
+}
+
+func TestModel_LeftColumnBlocksDestructiveKeys(t *testing.T) {
+	snips := []snippet.SnippetInfo{
+		{Filename: "/tmp/snippet.toml", Description: "first", Command: "echo 1", Tag: []string{"ops"}},
+	}
+	m := NewModel(snips, nil, Options{})
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'h'}})
+	m = u.(Model)
+	assert.Equal(t, focusCategories, m.focus)
+
+	// Pressing 'd', 'y', 'c', 'e' in left column must NOT delete/clip/edit middle-pane snippets
+	for _, r := range []rune{'d', 'y', 'c', 'e'} {
+		u, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = u.(Model)
+		assert.Equal(t, modeBrowse, m.mode)
+		assert.Nil(t, cmd)
+		assert.Equal(t, ActionNone, m.Result().Action)
+	}
+}
+
+func TestModel_MultiSelectWithParams(t *testing.T) {
+	snips := []snippet.SnippetInfo{
+		{Filename: "/tmp/snippet.toml", Description: "step 1", Command: "deploy --env <env=staging>"},
+		{Filename: "/tmp/snippet.toml", Description: "step 2", Command: "verify --env <env> --svc <svc=api>"},
+	}
+	m := NewModel(snips, nil, Options{SortBy: "description"})
+	// Select both with Space
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	m = u.(Model)
+	require.Len(t, m.selected, 2)
+
+	// Enter must open modeParams with merged deduplicated params (env, svc)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = u.(Model)
+	assert.Equal(t, modeParams, m.mode)
+	require.Len(t, m.paramFields, 2)
+	assert.Equal(t, "env", m.paramFields[0].spec.Name)
+	assert.Equal(t, "svc", m.paramFields[1].spec.Name)
+
+	// Confirm with defaults
+	u, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = u.(Model)
+	assert.NotNil(t, cmd)
+	assert.Equal(t, "deploy --env staging; verify --env staging --svc api", m.Result().Command)
+}
+
+func TestModel_UntrustedProjectDynamicParamAndTrustKey(t *testing.T) {
+	t.Setenv("PET_TRUST_FILE", filepath.Join(t.TempDir(), "trusted.json"))
+
+	projDir := t.TempDir()
+	projFile := filepath.Join(projDir, snippet.ProjectSnippetFileName)
+	projSnip := snippet.SnippetInfo{
+		Filename:    projFile,
+		Description: "checkout",
+		Command:     "git checkout <branch=$(printf 'main\\ndev\\n')>",
+	}
+	require.NoError(t, (&snippet.Snippets{Snippets: []snippet.SnippetInfo{projSnip}}).Save())
+
+	m := NewModel([]snippet.SnippetInfo{projSnip}, nil, Options{})
+	assert.Contains(t, m.View(), "[untrusted")
+
+	// Pressing Enter on untrusted .pet.toml skips dynamic command execution
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = u.(Model)
+	assert.Equal(t, modeParams, m.mode)
+	require.Len(t, m.paramFields, 1)
+	assert.True(t, m.paramFields[0].untrustedSkipped)
+	assert.False(t, m.paramFields[0].loading)
+
+	// Esc back, press 't' to trust .pet.toml, then Enter -> starts async loading
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = u.(Model)
+	assert.True(t, snippet.IsSnippetTrusted(projSnip))
+
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = u.(Model)
+	assert.Equal(t, modeParams, m.mode)
+	assert.True(t, m.paramFields[0].loading)
+	assert.False(t, m.paramFields[0].untrustedSkipped)
+
+	// Deliver async candidates message
+	u, _ = m.Update(dynamicParamLoadedMsg{
+		session:    m.paramSession,
+		fieldIdx:   0,
+		candidates: []string{"main", "dev"},
+	})
+	m = u.(Model)
+	assert.False(t, m.paramFields[0].loading)
+	assert.Equal(t, "main", m.paramFields[0].input.Value())
+}
+
+func TestView_MiddleColTwoLineDynamicHeightAndDescOnlyHighlight(t *testing.T) {
+	snips := []snippet.SnippetInfo{
+		{Filename: "/tmp/snippet.toml", Description: "alpha-with-tags", Command: "echo 1", Tag: []string{"docker", "ops"}},
+		{Filename: "/tmp/snippet.toml", Description: "beta-no-tags", Command: "echo 2"},
+	}
+	assert.Equal(t, 2, snippetRowHeight(snips[0]))
+	assert.Equal(t, 1, snippetRowHeight(snips[1]))
+
+	m := NewModel(snips, nil, Options{SortBy: "description"})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	m = u.(Model)
+
+	col := m.renderSnippetsCol(42, 20)
+	lines := strings.Split(col, "\n")
+	descLineIdx := -1
+	tagLineIdx := -1
+	untaggedLineIdx := -1
+	for i, line := range lines {
+		if strings.Contains(line, "alpha-with-tags") {
+			descLineIdx = i
+			// Description line must NOT contain the tag text on the same line
+			assert.NotContains(t, line, "docker")
+		}
+		if strings.Contains(line, "docker") && strings.Contains(line, "ops") {
+			tagLineIdx = i
+		}
+		if strings.Contains(line, "beta-no-tags") {
+			untaggedLineIdx = i
+		}
+	}
+	require.Greater(t, descLineIdx, 0)
+	assert.Equal(t, descLineIdx+1, tagLineIdx, "tags must appear on the line directly beneath description")
+	assert.Equal(t, tagLineIdx+1, untaggedLineIdx, "untagged snippet must appear immediately below tag line")
+}
+
+func TestFuzzySubsequence_RuneAware(t *testing.T) {
+	assert.True(t, fuzzySubsequence("查看容器日志", "查志"))
+	assert.False(t, fuzzySubsequence("查看容器日志", "不存在"))
 }

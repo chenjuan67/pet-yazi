@@ -4,19 +4,13 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-
-	"github.com/awesome-gocui/gocui"
+	"unicode/utf8"
 )
 
 var (
-	views = []string{}
-
-	// CurrentCommand is the command before assigning to variables
-	CurrentCommand string
-	// FinalCommand is the command after assigning to variables
-	FinalCommand string
-	// FinalParams holds the parameter values filled in the most recent prompt
-	FinalParams map[string]string
+	// parameterMultipleValueRegex matches multiple default values in parameters (e.g. |_a_||_b_|).
+	parameterMultipleValueRegex = `(\|_.*?_\|)`
+	parameterMultipleValueRe    = regexp.MustCompile(parameterMultipleValueRegex)
 )
 
 // ParamSpec describes a parsed template parameter.
@@ -96,7 +90,7 @@ func scanParamTokens(command string) []paramToken {
 
 		inner := command[i+1 : j]
 		// Preserve upstream rule: skip if empty or ends with whitespace.
-		lastRune := rune(inner[len(inner)-1])
+		lastRune, _ := utf8.DecodeLastRuneInString(inner)
 		if unicode.IsSpace(lastRune) {
 			continue
 		}
@@ -130,6 +124,20 @@ func scanParamTokens(command string) []paramToken {
 	return tokens
 }
 
+// ScanParamRanges returns the [start, end] byte index ranges of parsed parameter tokens in command.
+// Escaped \<...\> sequences are excluded, while nested $(...) inside <...> are kept intact.
+func ScanParamRanges(command string) [][2]int {
+	tokens := scanParamTokens(command)
+	if len(tokens) == 0 {
+		return nil
+	}
+	ranges := make([][2]int, len(tokens))
+	for i, tok := range tokens {
+		ranges[i] = [2]int{tok.start, tok.end}
+	}
+	return ranges
+}
+
 // UnescapeParams converts escaped \< and \> sequences back into literal < and >.
 func UnescapeParams(command string) string {
 	r := strings.NewReplacer(`\<`, `<`, `\>`, `>`)
@@ -143,7 +151,6 @@ func ParseParams(command string) []ParamSpec {
 		return nil
 	}
 
-	multiRe := regexp.MustCompile(parameterMultipleValueRegex)
 	indexByName := make(map[string]int, len(tokens))
 	specs := make([]ParamSpec, 0, len(tokens))
 
@@ -174,7 +181,7 @@ func ParseParams(command string) []ParamSpec {
 
 	for i := range specs {
 		if specs[i].DynamicCmd == "" && specs[i].DefaultValue != "" {
-			matches := multiRe.FindAllStringSubmatch(specs[i].DefaultValue, -1)
+			matches := parameterMultipleValueRe.FindAllStringSubmatch(specs[i].DefaultValue, -1)
 			if len(matches) > 0 {
 				vals := make([]string, 0, len(matches))
 				for _, m := range matches {
@@ -186,6 +193,34 @@ func ParseParams(command string) []ParamSpec {
 	}
 
 	return specs
+}
+
+// MergeParamSpecs extracts and deduplicates ParamSpecs in order across multiple commands.
+func MergeParamSpecs(commands []string) []ParamSpec {
+	indexByName := make(map[string]int)
+	var merged []ParamSpec
+	for _, cmd := range commands {
+		for _, sp := range ParseParams(cmd) {
+			if idx, ok := indexByName[sp.Name]; !ok {
+				indexByName[sp.Name] = len(merged)
+				merged = append(merged, sp)
+			} else {
+				if merged[idx].DefaultValue == "" && sp.DefaultValue != "" {
+					merged[idx].DefaultValue = sp.DefaultValue
+				}
+				if merged[idx].DynamicCmd == "" && sp.DynamicCmd != "" {
+					merged[idx].DynamicCmd = sp.DynamicCmd
+				}
+				if len(merged[idx].MultiValues) == 0 && len(sp.MultiValues) > 0 {
+					merged[idx].MultiValues = sp.MultiValues
+				}
+				if sp.Optional {
+					merged[idx].Optional = true
+				}
+			}
+		}
+	}
+	return merged
 }
 
 // SearchForParams returns variables from a command (kept compatible with existing callers).
@@ -239,20 +274,4 @@ func ApplyParams(command string, filledInParams map[string]string) string {
 
 func insertParams(command string, filledInParams map[string]string) string {
 	return ApplyParams(command, filledInParams)
-}
-
-func evaluateParams(g *gocui.Gui, _ *gocui.View) error {
-	paramsFilled := map[string]string{}
-	for _, v := range views {
-		view, err := g.View(v)
-		if err != nil || !view.Editable {
-			continue
-		}
-		res := view.Buffer()
-		res = strings.Replace(res, "\n", "", -1)
-		paramsFilled[v] = strings.TrimSpace(res)
-	}
-	FinalParams = paramsFilled
-	FinalCommand = insertParams(CurrentCommand, paramsFilled)
-	return gocui.ErrQuit
 }

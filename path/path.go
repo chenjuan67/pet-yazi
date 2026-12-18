@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // AbsolutePath represents an interface for an absolute file path.
@@ -18,37 +19,42 @@ type absolutePath struct {
 	path string
 }
 
-// expandPath expands a relative path string to an absolute path string
-func expandPath(path string) (string, error) {
-	if filepath.IsAbs(path) {
-		return path, nil
+// expandPath expands a relative or tilde-prefixed path string to an absolute path string.
+func expandPath(p string) (string, error) {
+	if strings.TrimSpace(p) == "" {
+		return "", fmt.Errorf("error resolving path - empty path")
 	}
 
-	homedir, err := os.UserHomeDir()
+	if filepath.IsAbs(p) {
+		return p, nil
+	}
+
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		homedir, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("error resolving home path - unknown home dir: %w", err)
+		}
+		if p == "~" {
+			return homedir, nil
+		}
+		return filepath.Join(homedir, p[2:]), nil
+	}
+
+	abs, err := filepath.Abs(p)
 	if err != nil {
-		return "", fmt.Errorf("error resolving relative path - unknown home dir:\n%v", err)
+		return "", fmt.Errorf("error resolving relative path %q: %w", p, err)
 	}
-
-	if path == "~" {
-		return homedir, nil
-	} else if len(path) > 1 {
-		relativePath := path[2:]
-		fullPath := filepath.Join(homedir, relativePath)
-		return fullPath, nil
-	}
-
-	return "", fmt.Errorf("error resolving relative path - unknown path: %s", path)
+	return abs, nil
 }
 
-// NewabsolutePath creates a new absolutePath instance from an absolute path or relative path string.
-func NewAbsolutePath(path string) (AbsolutePath, error) {
-	// Expand path if relative
-	path, err := expandPath(path)
+// NewAbsolutePath creates a new absolutePath instance from an absolute or relative path string.
+func NewAbsolutePath(p string) (AbsolutePath, error) {
+	expanded, err := expandPath(p)
 	if err != nil {
 		return nil, err
 	}
 
-	return &absolutePath{path: path}, nil
+	return &absolutePath{path: expanded}, nil
 }
 
 // Get returns the absolute file path as a string.
@@ -56,13 +62,13 @@ func (ap *absolutePath) Get() string {
 	return ap.path
 }
 
-// Set updates the absolute file path after validating it is absolute.
+// Set updates the absolute file path after expanding and validating it.
 func (ap *absolutePath) Set(newPath string) error {
-	path, err := expandPath(newPath)
+	expanded, err := expandPath(newPath)
 	if err != nil {
-		return nil
+		return err
 	}
 
-	ap.path = path
+	ap.path = expanded
 	return nil
 }

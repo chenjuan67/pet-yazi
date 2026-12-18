@@ -47,16 +47,20 @@ func _execute(in io.ReadCloser, out io.Writer) (err error) {
 		if !flag.Silent {
 			fmt.Fprintf(out, "> %s\n", command)
 		}
+		var shellOverride []string
+		if snippet.IsSnippetTrusted(item.Snippet) {
+			shellOverride = item.Snippet.Shell
+		}
 		_ = snippet.SaveLastExec(snippet.LastExec{
 			Description: item.Snippet.Description,
 			RawCommand:  item.Snippet.Command,
 			Command:     command,
 			Params:      item.Params,
-			Shell:       item.Snippet.Shell,
+			Shell:       shellOverride,
 			WorkDir:     item.Snippet.WorkDir,
 			ExecutedAt:  time.Now().UTC(),
 		})
-		return runWithOptions(command, in, out, item.Snippet.Shell, item.Snippet.WorkDir)
+		return runWithOptions(command, in, out, shellOverride, item.Snippet.WorkDir)
 	}
 
 	commands := make([]string, 0, len(selected))

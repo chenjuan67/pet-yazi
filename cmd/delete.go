@@ -84,7 +84,7 @@ func deleteSnippets(targets []snippet.SnippetInfo, in io.Reader, out io.Writer, 
 		}
 	}
 
-	if mainModified && config.Conf.Gist.AutoSync && mainAbsPath != nil {
+	if mainModified && config.Conf.IsAutoSyncEnabled() && mainAbsPath != nil {
 		return petSync.AutoSync(mainAbsPath)
 	}
 	return nil

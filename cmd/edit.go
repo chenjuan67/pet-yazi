@@ -1,13 +1,13 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/knqyf263/pet/config"
 	"github.com/knqyf263/pet/path"
 	petSync "github.com/knqyf263/pet/sync"
-	"github.com/pkg/errors"
 	"github.com/spf13/cobra"
 	"gopkg.in/alessio/shellescape.v1"
 )
@@ -57,7 +57,7 @@ func edit(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// sync snippet file
-	if config.Conf.Gist.AutoSync {
+	if config.Conf.IsAutoSyncEnabled() {
 		return petSync.AutoSync(snippetFilePath)
 	}
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/knqyf263/pet/config"
+	"github.com/knqyf263/pet/path"
 )
 
 const (
@@ -82,20 +83,55 @@ func LoadFrecency() (*FrecencyStore, error) {
 	return store, nil
 }
 
-// Save writes the frecency store to disk.
+// Save writes the frecency store to disk atomically.
 func (fs *FrecencyStore) Save() error {
 	fp, err := getFrecencyFilePath()
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(fp), 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(fs, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(fp, data, 0o600)
+	return path.WriteFileAtomic(fp, data, 0o600)
+}
+
+// MigrateUsage moves an existing frecency entry from oldKey to newKey when a snippet is edited.
+func MigrateUsage(oldKey, newKey string) error {
+	if oldKey == "" || newKey == "" || oldKey == newKey {
+		return nil
+	}
+	store, err := LoadFrecency()
+	if err != nil {
+		return err
+	}
+	oldEntry, ok := store.Entries[oldKey]
+	if !ok {
+		return nil
+	}
+	if existing, exists := store.Entries[newKey]; exists {
+		oldEntry.Count += existing.Count
+		if existing.LastUsed.After(oldEntry.LastUsed) {
+			oldEntry.LastUsed = existing.LastUsed
+		}
+	}
+	store.Entries[newKey] = oldEntry
+	delete(store.Entries, oldKey)
+	return store.Save()
+}
+
+// RemoveUsage removes a snippet's frecency entry when the snippet is deleted.
+func RemoveUsage(s SnippetInfo) error {
+	store, err := LoadFrecency()
+	if err != nil {
+		return err
+	}
+	key := SnippetKey(s)
+	if _, ok := store.Entries[key]; !ok {
+		return nil
+	}
+	delete(store.Entries, key)
+	return store.Save()
 }
 
 // RecordUsage increments the usage count and updates LastUsed for a snippet.

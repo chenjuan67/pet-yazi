@@ -24,4 +24,18 @@ func TestWriteInitScript(t *testing.T) {
 	assert.Contains(t, custom.String(), `if [ "$mode" = "EXEC" ]`)
 
 	assert.Error(t, writeInitScript(&bytes.Buffer{}, "unknown-shell", "p"))
+	assert.Error(t, writeInitScript(&bytes.Buffer{}, "zsh", "bad;name"))
+
+	// Custom binary name (e.g. pet-yazi side-by-side install)
+	var customBin bytes.Buffer
+	require.NoError(t, writeInitScriptWithBin(&customBin, "zsh", "p", "pet-yazi"))
+	assert.Contains(t, customBin.String(), "command 'pet-yazi' --cmd-file=\"$tmp\"")
+
+	var pwshBuf bytes.Buffer
+	require.NoError(t, writeInitScriptWithBin(&pwshBuf, "pwsh", "p", "pet-yazi"))
+	assert.Contains(t, pwshBuf.String(), "& 'pet-yazi' --cmd-file=\"$tmp\"")
+	assert.Contains(t, pwshBuf.String(), "@($raw -split")
+
+	// --cmd-file must be a persistent flag so `p list` / `p new` do not fail with unknown flag
+	assert.NotNil(t, RootCmd.PersistentFlags().Lookup("cmd-file"))
 }

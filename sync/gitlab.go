@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/briandowns/spinner"
 	"github.com/knqyf263/pet/config"
-	"github.com/pkg/errors"
 	"github.com/xanzy/go-gitlab"
 )
 
@@ -54,7 +54,7 @@ Write access_token in config file (pet configure) or export $%v.
 
 	c, err := gitlab.NewClient(accessToken, gitlab.WithBaseURL(u), gitlab.WithHTTPClient(h))
 	if err != nil {
-		return nil, errors.Wrapf(err, "Failed to create GitLab client: %d", id)
+		return nil, fmt.Errorf("failed to create GitLab client: %w", err)
 	}
 
 	if config.Conf.GitLab.ID == "" {
@@ -68,7 +68,7 @@ Write access_token in config file (pet configure) or export $%v.
 
 	id, err = strconv.Atoi(config.Conf.GitLab.ID)
 	if err != nil {
-		return nil, errors.Wrapf(err, "Invalid GitLab Snippet ID: %d", id)
+		return nil, fmt.Errorf("invalid GitLab Snippet ID %q: %w", config.Conf.GitLab.ID, err)
 	}
 
 	client := GitLabClient{
@@ -101,20 +101,20 @@ func (g GitLabClient) GetSnippet() (*Snippet, error) {
 
 	snippet, res, err := g.Client.Snippets.GetSnippet(g.ID)
 	if err != nil {
-		if res.StatusCode == 404 {
-			return nil, errors.Wrapf(err, "No GitLab Snippet ID (%d)", g.ID)
+		if res != nil && res.StatusCode == 404 {
+			return nil, fmt.Errorf("no GitLab Snippet ID (%d): %w", g.ID, err)
 		}
-		return nil, errors.Wrapf(err, "Failed to get GitLab Snippet (ID: %d)", g.ID)
+		return nil, fmt.Errorf("failed to get GitLab Snippet (ID: %d): %w", g.ID, err)
 	}
 
 	filename := config.Conf.GitLab.FileName
 	if snippet.FileName != filename {
-		return nil, fmt.Errorf("No snippet file in GitLab Snippet (ID: %d)", g.ID)
+		return nil, fmt.Errorf("no snippet file in GitLab Snippet (ID: %d)", g.ID)
 	}
 
 	contentByte, _, err := g.Client.Snippets.SnippetContent(g.ID)
 	if err != nil {
-		return nil, errors.Wrapf(err, "Failed to get GitLab Snippet content (ID: %d)", g.ID)
+		return nil, fmt.Errorf("failed to get GitLab Snippet content (ID: %d): %w", g.ID, err)
 	}
 
 	content := string(contentByte)
@@ -133,12 +133,12 @@ func (g GitLabClient) UploadSnippet(content string) error {
 	if g.ID == 0 {
 		id, err := g.createSnippet(context.Background(), content)
 		if err != nil {
-			return errors.Wrap(err, "Failed to create GitLab Snippet")
+			return fmt.Errorf("failed to create GitLab Snippet: %w", err)
 		}
 		fmt.Printf("GitLab Snippet ID: %d\n", id)
 	} else {
 		if err := g.updateSnippet(context.Background(), content); err != nil {
-			return errors.Wrap(err, "Failed to update GitLab Snippet")
+			return fmt.Errorf("failed to update GitLab Snippet: %w", err)
 		}
 	}
 	return nil
@@ -160,7 +160,7 @@ func (g GitLabClient) createSnippet(ctx context.Context, content string) (id int
 
 	ret, _, err := g.Client.Snippets.CreateSnippet(opt)
 	if err != nil {
-		return -1, errors.Wrap(err, "Failed to create GitLab Snippet")
+		return -1, fmt.Errorf("failed to create GitLab Snippet: %w", err)
 	}
 	return ret.ID, nil
 }
@@ -181,7 +181,7 @@ func (g GitLabClient) updateSnippet(ctx context.Context, content string) (err er
 
 	_, _, err = g.Client.Snippets.UpdateSnippet(g.ID, opt)
 	if err != nil {
-		return errors.Wrap(err, "Failed to update GitLab Snippet")
+		return fmt.Errorf("failed to update GitLab Snippet: %w", err)
 	}
 	return nil
 }

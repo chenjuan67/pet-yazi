@@ -20,6 +20,7 @@ type Snippets struct {
 
 type SnippetInfo struct {
 	Filename    string   `toml:"-" json:"filename,omitempty" yaml:"filename,omitempty"`
+	LoadIndex   int      `toml:"-" json:"-" yaml:"-"`
 	Description string   `json:"description" yaml:"description"`
 	Command     string   `toml:"command,multiline" json:"command" yaml:"command"`
 	Tag         []string `json:"tag,omitempty" yaml:"tag,omitempty"`
@@ -89,7 +90,11 @@ if you only want to provide snippetdirs instead`,
 					return fmt.Errorf("snippet directory not found. %s", dir)
 				}
 			}
-			for _, f := range getFiles(dir) {
+			files, err := getFiles(dir)
+			if err != nil {
+				return fmt.Errorf("failed to list snippet directory %s: %w", dir, err)
+			}
+			for _, f := range files {
 				addFile(f)
 			}
 		}
@@ -113,9 +118,10 @@ if you only want to provide snippetdirs instead`,
 			return fmt.Errorf("failed to parse snippet file. %v", err)
 		}
 
-		for _, snippet := range tmp.Snippets {
-			snippet.Filename = file
-			snippets.Snippets = append(snippets.Snippets, snippet)
+		for _, s := range tmp.Snippets {
+			s.Filename = file
+			s.LoadIndex = len(snippets.Snippets)
+			snippets.Snippets = append(snippets.Snippets, s)
 		}
 	}
 
@@ -136,23 +142,19 @@ func (snippets *Snippets) Save() error {
 		snippetFiles[snippet.Filename] = append(snippetFiles[snippet.Filename], snippet)
 	}
 
-	// Save all snippet files
-	for file, snippets := range snippetFiles {
+	// Save all snippet files atomically
+	for file, fileSnippets := range snippetFiles {
 		absFilePath, err := path.NewAbsolutePath(file)
 		if err != nil {
-			return fmt.Errorf("failed to save snippet file. err: %s", err)
+			return fmt.Errorf("failed to save snippet file: %w", err)
 		}
 
-		// Overwrite snippet file with snippets
-		f, err := os.Create(absFilePath.Get())
-		if err != nil {
-			return fmt.Errorf("failed to save snippet file. err: %s", err)
+		var buf bytes.Buffer
+		if err := toml.NewEncoder(&buf).Encode(Snippets{Snippets: fileSnippets}); err != nil {
+			return fmt.Errorf("failed to encode snippets while saving snippet file: %w", err)
 		}
-		defer f.Close()
-
-		err = toml.NewEncoder(f).Encode(Snippets{Snippets: snippets})
-		if err != nil {
-			return fmt.Errorf("failed to encode snippets while saving snippet file. err: %s", err)
+		if err := path.WriteFileAtomic(absFilePath.Get(), buf.Bytes(), 0o600); err != nil {
+			return fmt.Errorf("failed to save snippet file: %w", err)
 		}
 	}
 
@@ -193,18 +195,18 @@ func DeleteFromFile(target SnippetInfo) error {
 		return fmt.Errorf("snippet [%s] not found in %s", target.Description, file)
 	}
 
-	f, err := os.Create(absFilePath.Get())
-	if err != nil {
-		return fmt.Errorf("failed to write snippet file: %v", err)
+	var dataOut []byte
+	if len(remaining) > 0 {
+		var buf bytes.Buffer
+		if err := toml.NewEncoder(&buf).Encode(Snippets{Snippets: remaining}); err != nil {
+			return fmt.Errorf("failed to encode snippets: %w", err)
+		}
+		dataOut = buf.Bytes()
 	}
-	defer f.Close()
-
-	if len(remaining) == 0 {
-		return nil
+	if err := path.WriteFileAtomic(absFilePath.Get(), dataOut, 0o600); err != nil {
+		return fmt.Errorf("failed to write snippet file: %w", err)
 	}
-	if err := toml.NewEncoder(f).Encode(Snippets{Snippets: remaining}); err != nil {
-		return fmt.Errorf("failed to encode snippets: %v", err)
-	}
+	_ = RemoveUsage(target)
 	return nil
 }
 
@@ -328,27 +330,38 @@ func UpdateInFile(orig, updated SnippetInfo) error {
 	}
 
 	origKey := SnippetKey(orig)
-	replaced := false
+	targetIdx := -1
 	for i, s := range fileSnippets.Snippets {
-		if SnippetKey(s) == origKey || (s.Description == orig.Description && s.Command == orig.Command) {
-			updated.Filename = targetFile
-			fileSnippets.Snippets[i] = updated
-			replaced = true
+		if SnippetKey(s) == origKey {
+			targetIdx = i
 			break
 		}
 	}
-	if !replaced {
+	if targetIdx < 0 {
 		return fmt.Errorf("snippet %q not found in %s", orig.Description, targetFile)
 	}
 
-	f, err := os.Create(absPath.Get())
-	if err != nil {
-		return fmt.Errorf("failed to open snippet file for writing: %w", err)
+	if updated.Description != orig.Description {
+		for i, s := range fileSnippets.Snippets {
+			if i != targetIdx && s.Description == updated.Description {
+				return fmt.Errorf("snippet [%s] already exists in %s", updated.Description, targetFile)
+			}
+		}
 	}
-	defer f.Close()
 
-	if err := toml.NewEncoder(f).Encode(fileSnippets); err != nil {
+	updated.Filename = targetFile
+	fileSnippets.Snippets[targetIdx] = updated
+
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(fileSnippets); err != nil {
 		return fmt.Errorf("failed to encode updated snippets: %w", err)
+	}
+	if err := path.WriteFileAtomic(absPath.Get(), buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("failed to write snippet file: %w", err)
+	}
+
+	if newKey := SnippetKey(updated); newKey != origKey {
+		_ = MigrateUsage(origKey, newKey)
 	}
 	return nil
 }

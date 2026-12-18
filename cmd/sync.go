@@ -15,8 +15,11 @@ var syncCmd = &cobra.Command{
 	RunE:  sync,
 }
 
-func sync(cmd *cobra.Command, args []string) (err error) {
+func sync(cmd *cobra.Command, args []string) error {
 	filePath, err := path.NewAbsolutePath(config.Conf.General.SnippetFile)
+	if err != nil {
+		return err
+	}
 	return petSync.AutoSync(filePath)
 }
 

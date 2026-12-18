@@ -9,9 +9,15 @@ import (
 )
 
 // PromptParamsInline prompts for each parameter sequentially in the terminal without
-// entering a full-screen gocui TUI. It supports default values, $ENV expansion,
+// entering a full-screen TUI. It supports default values, $ENV expansion,
 // optional parameters, static multi-value defaults, and dynamic $(cmd) candidates with Tab completion.
 func PromptParamsInline(specs []ParamSpec, command string, in io.ReadCloser, out io.Writer) (string, map[string]string, error) {
+	return PromptParamsInlineWithOptions(specs, command, in, out, true)
+}
+
+// PromptParamsInlineWithOptions is like PromptParamsInline but controls whether dynamic $(cmd)
+// expressions may be executed (set allowDynamic=false for untrusted project snippets).
+func PromptParamsInlineWithOptions(specs []ParamSpec, command string, in io.ReadCloser, out io.Writer, allowDynamic bool) (string, map[string]string, error) {
 	if len(specs) == 0 {
 		return UnescapeParams(command), nil, nil
 	}
@@ -32,12 +38,21 @@ func PromptParamsInline(specs []ParamSpec, command string, in io.ReadCloser, out
 
 	filled := make(map[string]string, len(specs))
 	for _, spec := range specs {
-		defaultVal, candidates := ResolveSpecCandidates(spec)
+		var defaultVal string
+		var candidates []string
+		if allowDynamic {
+			defaultVal, candidates = ResolveSpecCandidates(spec)
+		} else {
+			defaultVal, candidates = ResolveSpecStatic(spec)
+		}
 
 		// Build prompt string with helpful hints
 		var hints []string
 		if spec.Optional {
 			hints = append(hints, "optional")
+		}
+		if spec.DynamicCmd != "" && !allowDynamic {
+			hints = append(hints, "untrusted: dynamic command skipped")
 		}
 		if defaultVal != "" {
 			hints = append(hints, "default: "+defaultVal)
@@ -71,7 +86,7 @@ func PromptParamsInline(specs []ParamSpec, command string, in io.ReadCloser, out
 		line, err := rl.Readline()
 		if err != nil {
 			if err == readline.ErrInterrupt || err == io.EOF {
-				return "", nil, fmt.Errorf("canceled")
+				return "", nil, ErrCanceled
 			}
 			return "", nil, err
 		}
@@ -88,7 +103,5 @@ func PromptParamsInline(specs []ParamSpec, command string, in io.ReadCloser, out
 	}
 
 	finalCmd := ApplyParams(command, filled)
-	FinalParams = filled
-	FinalCommand = finalCmd
 	return finalCmd, filled, nil
 }

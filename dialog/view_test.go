@@ -1,242 +1,70 @@
 package dialog
 
 import (
-	"fmt"
 	"testing"
 
-	"github.com/awesome-gocui/gocui"
-	"github.com/go-test/deep"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
-type mockGui struct {
-	setViewFn        func(name string, x0, y0, x1, y1 int, overlaps byte) (*gocui.View, error)
-	setCurrentViewFn func(name string) (*gocui.View, error)
-	SetKeybindingFn  func(viewname string, key interface{}, mod gocui.Modifier, handler func(*gocui.Gui, *gocui.View) error) error
+func TestParamsPromptModel_StaticEnvAndCandidates(t *testing.T) {
+	t.Setenv("PET_TEST_HOST", "api.example.com")
+	cmd := "curl https://<host=$PET_TEST_HOST>/<env=|_dev_||_prod_|> <flag?>"
+	specs := ParseParams(cmd)
+	require.Len(t, specs, 3)
+
+	m := newParamsPromptModel(specs, cmd, true)
+	// Field 0 resolves $PET_TEST_HOST immediately
+	assert.Equal(t, "api.example.com", m.fields[0].input.Value())
+	// Field 1 resolves multi-values immediately
+	assert.Equal(t, "dev", m.fields[1].input.Value())
+	assert.Equal(t, []string{"dev", "prod"}, m.fields[1].candidates)
+
+	// Tab to field 1, Down cycles to "prod"
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = u.(paramsPromptModel)
+	assert.Equal(t, 1, m.focus)
+
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = u.(paramsPromptModel)
+	assert.Equal(t, "prod", m.fields[1].input.Value())
+
+	// Enter confirms
+	u, quitCmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = u.(paramsPromptModel)
+	assert.NotNil(t, quitCmd)
+	assert.True(t, m.confirmed)
+	assert.False(t, m.canceled)
+
+	filled := m.currentParams()
+	assert.Equal(t, "curl https://api.example.com/prod ", ApplyParams(cmd, filled))
 }
 
-func (m *mockGui) SetView(name string, x0, y0, x1, y1 int, overlaps byte) (*gocui.View, error) {
-	if m.setViewFn != nil {
-		return m.setViewFn(name, x0, y0, x1, y1, overlaps)
-	}
+func TestParamsPromptModel_AsyncDynamicAndUntrusted(t *testing.T) {
+	cmd := "git checkout <branch=$(echo main)>"
+	specs := ParseParams(cmd)
+	require.Len(t, specs, 1)
 
-	return &gocui.View{}, nil
-}
+	// Trusted: marks field loading and fills on dynamicCandidatesMsg
+	m := newParamsPromptModel(specs, cmd, true)
+	assert.True(t, m.fields[0].loading)
+	assert.Equal(t, "", m.fields[0].input.Value())
 
-func (m *mockGui) SetCurrentView(name string) (*gocui.View, error) {
-	if m.setCurrentViewFn != nil {
-		return m.setCurrentViewFn(name)
-	}
+	u, _ := m.Update(dynamicCandidatesMsg{fieldIdx: 0, candidates: []string{"main", "dev"}})
+	m = u.(paramsPromptModel)
+	assert.False(t, m.fields[0].loading)
+	assert.Equal(t, "main", m.fields[0].input.Value())
+	assert.Equal(t, []string{"main", "dev"}, m.fields[0].candidates)
 
-	return &gocui.View{}, nil
-}
+	// Esc cancels cleanly
+	u, quitCmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(paramsPromptModel)
+	assert.NotNil(t, quitCmd)
+	assert.True(t, m.canceled)
 
-func (m *mockGui) SetKeybinding(viewname string, key interface{}, mod gocui.Modifier, handler func(*gocui.Gui, *gocui.View) error) error {
-	if m.SetKeybindingFn != nil {
-		return m.SetKeybindingFn(viewname, key, mod, handler)
-	}
-
-	return nil
-}
-
-func TestCreateView(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		t.Cleanup(func() {
-			views = []string{}
-		})
-
-		want := &gocui.View{
-			Title:      "dummy view",
-			Wrap:       true,
-			Autoscroll: true,
-		}
-		wantViews := []string{"dummy view"}
-		expectedError := error(nil)
-
-		g := &mockGui{}
-
-		got, err := createView(g, "dummy view", [4]int{}, false)
-		gotViews := views
-
-		if diff := deep.Equal(want, got); diff != nil {
-			t.Fatal(diff)
-		}
-
-		if err != expectedError {
-			t.Errorf("Expected error %v, but got %v", expectedError, err)
-		}
-
-		if diff := deep.Equal(wantViews, gotViews); diff != nil {
-			t.Fatal(diff)
-		}
-	})
-
-	t.Run("success - does nothing if view already exists", func(t *testing.T) {
-		t.Cleanup(func() {
-			views = []string{}
-		})
-
-		views = []string{"dummy view"}
-
-		var want *gocui.View
-		wantViews := []string{"dummy view"}
-		expectedError := error(nil)
-
-		g := &mockGui{}
-
-		got, err := createView(g, "dummy view", [4]int{}, false)
-		gotViews := views
-
-		if diff := deep.Equal(want, got); diff != nil {
-			t.Fatal(diff)
-		}
-
-		if err != expectedError {
-			t.Errorf("Expected error %v, but got %v", expectedError, err)
-		}
-
-		if diff := deep.Equal(wantViews, gotViews); diff != nil {
-			t.Fatal(diff)
-		}
-	})
-
-	t.Run("error - returns error if gui returns error", func(t *testing.T) {
-		t.Cleanup(func() {
-			views = []string{}
-		})
-
-		var want *gocui.View
-		wantViews := []string{}
-		expectedError := fmt.Errorf("dummy error")
-
-		g := &mockGui{
-			setViewFn: func(name string, x0, y0, x1, y1 int, overlaps byte) (*gocui.View, error) {
-				return nil, expectedError
-			},
-		}
-
-		got, err := createView(g, "dummy view", [4]int{}, false)
-		gotViews := views
-
-		if diff := deep.Equal(want, got); diff != nil {
-			t.Fatal(diff)
-		}
-
-		if err != expectedError {
-			t.Errorf("Expected error %v, but got %v", expectedError, err)
-		}
-
-		if diff := deep.Equal(wantViews, gotViews); diff != nil {
-			t.Fatal(diff)
-		}
-	})
-}
-
-func TestNextView(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		tests := []struct {
-			name        string
-			curView     int
-			views       []string
-			want        string
-			wantCurView int
-		}{
-			{name: "single view", curView: -1, views: []string{"dummy view"}, want: "dummy view", wantCurView: 0},
-			{name: "multiple views", curView: 0, views: []string{"dummy view", "dummy view 2"}, want: "dummy view 2", wantCurView: 1},
-			{name: "loop back to first view", curView: 1, views: []string{"dummy view", "dummy view 2"}, want: "dummy view", wantCurView: 0},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				t.Cleanup(func() {
-					views = []string{}
-					curView = -1
-				})
-
-				views = tt.views
-				curView = tt.curView
-
-				want := tt.want
-				expectedError := error(nil)
-
-				g := &mockGui{
-					setCurrentViewFn: func(name string) (*gocui.View, error) {
-						got := name
-
-						if diff := deep.Equal(want, got); diff != nil {
-							t.Fatal(diff)
-						}
-
-						return &gocui.View{}, nil
-					},
-				}
-
-				err := nextView(g)
-
-				if err != expectedError {
-					t.Errorf("Expected error %v, but got %v", expectedError, err)
-				}
-
-				if diff := deep.Equal(tt.wantCurView, curView); diff != nil {
-					t.Fatal(diff)
-				}
-			})
-		}
-	})
-
-	t.Run("error - returns error if gui returns error", func(t *testing.T) {
-		t.Cleanup(func() {
-			views = []string{}
-		})
-
-		views = []string{"dummy view"}
-
-		wantCurView := -1
-		expectedError := fmt.Errorf("dummy error")
-
-		g := &mockGui{
-			setCurrentViewFn: func(name string) (*gocui.View, error) {
-				return nil, expectedError
-			},
-		}
-
-		err := nextView(g)
-
-		if err != expectedError {
-			t.Errorf("Expected error %v, but got %v", expectedError, err)
-		}
-
-		if diff := deep.Equal(wantCurView, curView); diff != nil {
-			t.Fatal(diff)
-		}
-	})
-}
-
-func TestInitKeybindings(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		expectedError := error(nil)
-
-		g := &mockGui{}
-
-		err := initKeybindings(g)
-
-		if err != expectedError {
-			t.Errorf("Expected error %v, but got %v", expectedError, err)
-		}
-	})
-
-	t.Run("error - returns error if gui returns error", func(t *testing.T) {
-		expectedError := fmt.Errorf("dummy error")
-
-		g := &mockGui{
-			SetKeybindingFn: func(viewname string, key interface{}, mod gocui.Modifier, handler func(*gocui.Gui, *gocui.View) error) error {
-				return expectedError
-			},
-		}
-
-		err := initKeybindings(g)
-
-		if err != expectedError {
-			t.Errorf("Expected error %v, but got %v", expectedError, err)
-		}
-	})
+	// Untrusted: does NOT mark loading or execute dynamic command
+	untrusted := newParamsPromptModel(specs, cmd, false)
+	assert.False(t, untrusted.fields[0].loading)
+	assert.Contains(t, untrusted.fields[0].input.Placeholder, "untrusted")
 }

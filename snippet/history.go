@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/knqyf263/pet/config"
+	"github.com/knqyf263/pet/path"
 )
 
 const lastExecFileName = "last_exec.json"
@@ -33,13 +34,10 @@ func getLastExecFilePath() (string, error) {
 	return filepath.Join(dir, lastExecFileName), nil
 }
 
-// SaveLastExec persists the last executed snippet record.
+// SaveLastExec persists the last executed snippet record atomically.
 func SaveLastExec(rec LastExec) error {
 	fp, err := getLastExecFilePath()
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(fp), 0o700); err != nil {
 		return err
 	}
 	if rec.ExecutedAt.IsZero() {
@@ -49,7 +47,7 @@ func SaveLastExec(rec LastExec) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(fp, data, 0o600)
+	return path.WriteFileAtomic(fp, data, 0o600)
 }
 
 // LoadLastExec loads the most recently executed snippet record.

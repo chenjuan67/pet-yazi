@@ -49,8 +49,8 @@ var RootCmd = &cobra.Command{
 // Execute adds all child commands to the root command sets flags appropriately.
 func Execute() {
 	if err := RootCmd.Execute(); err != nil {
-		fmt.Println(err)
-		os.Exit(-1)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 
@@ -60,9 +60,9 @@ func init() {
 
 	RootCmd.PersistentFlags().StringVar(&configFile, "config", "", "config file (default is $HOME/.config/pet/config.toml)")
 	RootCmd.PersistentFlags().BoolVarP(&config.Flag.Debug, "debug", "", false, "debug mode")
+	RootCmd.PersistentFlags().StringVar(&tuiCmdFile, "cmd-file", "", "write selected command to `file` instead of executing in a subshell (used by 'pet init' wrapper)")
 
 	// Root-level flags forwarded when launching TUI directly via `pet` or `p`
-	RootCmd.Flags().StringVar(&tuiCmdFile, "cmd-file", "", "Write the selected command to this file instead of executing in a subshell (used by `pet init` shell wrapper)")
 	RootCmd.Flags().StringVarP(&config.Flag.Query, "query", "q", "", "Initial search query")
 	RootCmd.Flags().StringVarP(&config.Flag.FilterTag, "tag", "t", "", "Initial tag filter")
 	RootCmd.Flags().BoolVarP(&config.Flag.Silent, "silent", "s", false, "Suppress command header before executing")
@@ -90,11 +90,12 @@ func initConfig() {
 
 	absPath, err := path.NewAbsolutePath(configFile)
 	if err != nil {
-		panic(err)
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
 	}
 
 	if err := config.Conf.Load(absPath); err != nil {
-		fmt.Fprintf(os.Stderr, "%v", err)
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
 }
