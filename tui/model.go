@@ -94,6 +94,7 @@ type Model struct {
 	cursor        int
 	scroll        int
 	previewScroll int
+	showDetail    bool
 
 	// Multi-select map keyed by snippet.SnippetKey
 	selected map[string]snippet.SnippetInfo
@@ -220,37 +221,42 @@ func snippetVisibleTags(s snippet.SnippetInfo) []string {
 	return out
 }
 
-func snippetRowHeight(s snippet.SnippetInfo) int {
-	if len(snippetVisibleTags(s)) > 0 {
-		return 2
-	}
-	return 1
+// snippetRowHeight returns the vertical line budget per snippet card in the main list
+// (Line 1: description + tags, Line 2: single-line command preview, plus 1 blank separator line).
+func snippetRowHeight(_ snippet.SnippetInfo) int {
+	return 3
 }
 
-func (m Model) millerInnerHeight() int {
+func (m Model) bodyHeight() int {
 	h := m.height
 	if h < 16 {
 		h = 16
 	}
-	bodyH := h - 2
-	if bodyH < 10 {
-		bodyH = 10
+	// Layout: header(1) + input(1) + topRule(1) + body + bottomRule(1) + statusBar(1) = 5 chrome lines
+	bodyH := h - 5
+	if bodyH < 6 {
+		bodyH = 6
 	}
-	return bodyH - 2
+	return bodyH
+}
+
+func (m Model) mainListLineBudget() int {
+	w := m.width
+	if w < 72 {
+		w = 72
+	}
+	_, mainW := computeTwoColumnWidths(w)
+	bodyH := m.bodyHeight()
+	detailH := m.computeDetailHeight(mainW, bodyH)
+	avail := bodyH - detailH
+	if avail < 2 {
+		avail = 2
+	}
+	return avail
 }
 
 func (m *Model) listViewportHeight() int {
-	h := m.millerInnerHeight()
-	if m.searching || m.searchInput.Value() != "" {
-		h -= 2
-	}
-	if m.finding && m.findPane == focusList {
-		h -= 2
-	}
-	if h < 2 {
-		h = 2
-	}
-	return h
+	return m.mainListLineBudget()
 }
 
 func (m *Model) catHasVisibleSeparator(vh int) bool {
@@ -267,13 +273,7 @@ func (m *Model) catHasVisibleSeparator(vh int) bool {
 }
 
 func (m *Model) catViewportHeight() int {
-	h := m.height - 6
-	if m.catSearching || m.catSearchInput.Value() != "" {
-		h -= 2
-	}
-	if m.finding && m.findPane == focusCategories {
-		h -= 2
-	}
+	h := m.bodyHeight()
 	if h > 4 && m.catHasVisibleSeparator(h) {
 		h--
 	}
@@ -297,12 +297,15 @@ func (m *Model) ensureCursorVisible() {
 		if m.cursor < m.scroll {
 			m.scroll = m.cursor
 		} else {
-			usedLines := 0
-			for i := m.scroll; i <= m.cursor && i < len(m.filtered); i++ {
-				usedLines += snippetRowHeight(m.filtered[i])
+			// Each item takes 2 lines + 1 blank line after it (last visible item does not need trailing blank).
+			calcLines := func(from, to int) int {
+				count := to - from + 1
+				if count <= 0 {
+					return 0
+				}
+				return count*3 - 1
 			}
-			for usedLines > vh && m.scroll < m.cursor {
-				usedLines -= snippetRowHeight(m.filtered[m.scroll])
+			for calcLines(m.scroll, m.cursor) > vh && m.scroll < m.cursor {
 				m.scroll++
 			}
 		}
@@ -670,6 +673,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.searchInput.Width = maxInt(20, m.width-26)
+		m.catSearchInput.Width = maxInt(20, m.width-30)
+		m.findInput.Width = maxInt(20, m.width-28)
 		m.ensureCursorVisible()
 		inW := maxInt(20, m.width-10)
 		for i := range m.paramFields {
@@ -1023,12 +1029,16 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.ensureCursorVisible()
 		}
 	case "J", "ctrl+d":
-		m.previewScroll += 3
+		m.previewScroll += 2
 	case "K", "ctrl+u":
-		m.previewScroll -= 3
+		m.previewScroll -= 2
 		if m.previewScroll < 0 {
 			m.previewScroll = 0
 		}
+	case "ctrl+p":
+		m.showDetail = !m.showDetail
+		m.previewScroll = 0
+		m.ensureCursorVisible()
 	case "G":
 		if m.focus == focusCategories {
 			if len(m.categories) > 0 {

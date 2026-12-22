@@ -798,39 +798,62 @@ func TestModel_UntrustedProjectDynamicParamAndTrustKey(t *testing.T) {
 	assert.Equal(t, "main", m.paramFields[0].input.Value())
 }
 
-func TestView_MiddleColTwoLineDynamicHeightAndDescOnlyHighlight(t *testing.T) {
-	snips := []snippet.SnippetInfo{
-		{Filename: "/tmp/snippet.toml", Description: "alpha-with-tags", Command: "echo 1", Tag: []string{"docker", "ops"}},
-		{Filename: "/tmp/snippet.toml", Description: "beta-no-tags", Command: "echo 2"},
+func TestView_TwoColCardLayoutAndAdaptiveDetailStrip(t *testing.T) {
+	shortSnip := snippet.SnippetInfo{
+		Filename:    "/tmp/snippet.toml",
+		Description: "alpha-short",
+		Command:     "pio run -t compiledb",
+		Tag:         []string{"pio", "run"},
 	}
-	assert.Equal(t, 2, snippetRowHeight(snips[0]))
-	assert.Equal(t, 1, snippetRowHeight(snips[1]))
+	longCmd := "docker build -t registry.example.com/org/service:<tag=latest> . && docker push registry.example.com/org/service:<tag=latest> && ssh prod 'docker compose up -d'"
+	longSnip := snippet.SnippetInfo{
+		Filename:    "/tmp/snippet.toml",
+		Description: "beta-long",
+		Command:     longCmd,
+		Tag:         []string{"docker"},
+	}
 
-	m := NewModel(snips, nil, Options{SortBy: "description"})
-	u, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+	m := NewModel([]snippet.SnippetInfo{shortSnip, longSnip}, nil, Options{SortBy: "description"})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	m = u.(Model)
 
-	col := m.renderSnippetsCol(42, 20)
-	lines := strings.Split(col, "\n")
+	_, mainW := computeTwoColumnWidths(100)
+	// Short 1-line command with no extra metadata -> NO auto detail strip!
+	assert.False(t, m.needsAutoDetail(shortSnip, mainW))
+	assert.Equal(t, 0, m.computeDetailHeight(mainW, m.bodyHeight()))
+
+	lines := m.renderMainColLines(mainW, m.bodyHeight())
 	descLineIdx := -1
-	tagLineIdx := -1
-	untaggedLineIdx := -1
+	cmdLineIdx := -1
 	for i, line := range lines {
-		if strings.Contains(line, "alpha-with-tags") {
+		if strings.Contains(line, "alpha-short") {
 			descLineIdx = i
-			// Description line must NOT contain the tag text on the same line
-			assert.NotContains(t, line, "docker")
+			// Description and right-aligned tags share Line 1
+			assert.Contains(t, line, "pio")
+			assert.Contains(t, line, "run")
 		}
-		if strings.Contains(line, "docker") && strings.Contains(line, "ops") {
-			tagLineIdx = i
-		}
-		if strings.Contains(line, "beta-no-tags") {
-			untaggedLineIdx = i
+		if strings.Contains(line, "pio run -t compiledb") {
+			cmdLineIdx = i
 		}
 	}
-	require.Greater(t, descLineIdx, 0)
-	assert.Equal(t, descLineIdx+1, tagLineIdx, "tags must appear on the line directly beneath description")
-	assert.Equal(t, tagLineIdx+1, untaggedLineIdx, "untagged snippet must appear immediately below tag line")
+	require.GreaterOrEqual(t, descLineIdx, 0)
+	assert.Equal(t, descLineIdx+1, cmdLineIdx, "single-line command preview must appear directly beneath description")
+
+	// Move cursor to long command -> adaptive bottom detail strip automatically opens!
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m = u.(Model)
+	assert.True(t, m.needsAutoDetail(longSnip, mainW))
+	assert.Greater(t, m.computeDetailHeight(mainW, m.bodyHeight()), 0)
+	assert.Contains(t, m.View(), "$ docker build")
+
+	// Ctrl+P toggles manual detail view even on short snippet
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
+	m = u.(Model)
+	assert.Equal(t, 0, m.computeDetailHeight(mainW, m.bodyHeight()))
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m = u.(Model)
+	assert.True(t, m.showDetail)
+	assert.Greater(t, m.computeDetailHeight(mainW, m.bodyHeight()), 0)
 }
 
 func TestFuzzySubsequence_RuneAware(t *testing.T) {
