@@ -49,6 +49,7 @@ vendor/
 Thumbs.db
 .idea/
 .vscode/
+.atomcode/
 *.swp
 *.swo
 *~

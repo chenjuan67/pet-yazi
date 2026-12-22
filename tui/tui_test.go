@@ -837,3 +837,28 @@ func TestFuzzySubsequence_RuneAware(t *testing.T) {
 	assert.True(t, fuzzySubsequence("查看容器日志", "查志"))
 	assert.False(t, fuzzySubsequence("查看容器日志", "不存在"))
 }
+
+func TestModel_StartFilterOption(t *testing.T) {
+	snips := []snippet.SnippetInfo{
+		{Filename: "/tmp/snippet.toml", Description: "pio run", Command: "pio run -t compiledb", Tag: []string{"pio"}},
+		{Filename: "/tmp/snippet.toml", Description: "git status", Command: "git status", Tag: []string{"git"}},
+	}
+	m := NewModel(snips, nil, Options{StartFilter: true})
+	assert.True(t, m.searching)
+	assert.True(t, m.searchInput.Focused())
+	assert.Contains(t, m.View(), "FLT")
+
+	// Typing immediately filters without pressing 'f' first
+	for _, r := range "pio" {
+		u, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = u.(Model)
+	}
+	require.Len(t, m.filtered, 1)
+	assert.Equal(t, "pio run", m.filtered[0].Description)
+
+	// Esc exits filter mode and restores full list
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(Model)
+	assert.False(t, m.searching)
+	assert.Len(t, m.filtered, 2)
+}

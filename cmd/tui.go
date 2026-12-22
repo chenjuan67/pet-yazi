@@ -47,10 +47,11 @@ func runTUI(cmd *cobra.Command, args []string) error {
 	}
 
 	model := tui.NewModel(snippets.Snippets, frec, tui.Options{
-		InitialTag: config.Flag.FilterTag,
-		Query:      config.Flag.Query,
-		SortBy:     config.Conf.General.SortBy,
-		SyncFunc:   syncFn,
+		InitialTag:  config.Flag.FilterTag,
+		Query:       config.Flag.Query,
+		SortBy:      config.Conf.General.SortBy,
+		StartFilter: true,
+		SyncFunc:    syncFn,
 	})
 
 	prog := tea.NewProgram(model, tea.WithAltScreen())

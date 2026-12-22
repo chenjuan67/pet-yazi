@@ -40,10 +40,11 @@ const (
 
 // Options configures the initial state of the three-column TUI.
 type Options struct {
-	InitialTag string
-	Query      string
-	SortBy     string
-	SyncFunc   func() error
+	InitialTag  string
+	Query       string
+	SortBy      string
+	StartFilter bool
+	SyncFunc    func() error
 }
 
 type paramField struct {
@@ -179,6 +180,11 @@ func NewModel(snippets []snippet.SnippetInfo, frec *snippet.FrecencyStore, opts 
 		selected:       make(map[string]snippet.SnippetInfo),
 		searchInput:    si,
 		findInput:      fi,
+	}
+	if opts.StartFilter {
+		m.searching = true
+		m.searchInput.Focus()
+		m.searchInput.CursorEnd()
 	}
 	m.refreshFiltered()
 	return m
