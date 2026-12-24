@@ -37,13 +37,21 @@ var (
 
 // RootCmd represents the base command when called without any subcommands.
 // Running `pet` directly launches the Yazi-style interactive TUI.
+// Passing positional arguments (e.g. `pet pio run` or `p docker`) opens the TUI pre-filtered.
 var RootCmd = &cobra.Command{
-	Use:           "pet",
+	Use:           "pet [query...]",
 	Short:         "Simple command-line snippet manager.",
-	Long:          `pet - Simple command-line snippet manager. Run without subcommands to launch the interactive TUI.`,
+	Long:          `pet - Simple command-line snippet manager. Run without subcommands to launch the interactive TUI, or pass a query (e.g. 'pet docker ps') to filter immediately.`,
+	Args:          cobra.ArbitraryArgs,
 	SilenceErrors: true,
 	SilenceUsage:  true,
-	RunE:          runTUI,
+	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		if shouldSkipInitConfig(cmd) {
+			return nil
+		}
+		return initConfig()
+	},
+	RunE: runTUI,
 }
 
 // Execute adds all child commands to the root command sets flags appropriately.
@@ -55,7 +63,6 @@ func Execute() {
 }
 
 func init() {
-	cobra.OnInitialize(initConfig)
 	RootCmd.AddCommand(versionCmd)
 
 	RootCmd.PersistentFlags().StringVar(&configFile, "config", "", "config file (default is $HOME/.config/pet/config.toml)")
@@ -77,25 +84,39 @@ var versionCmd = &cobra.Command{
 	},
 }
 
+// shouldSkipInitConfig returns true for pure/read-only commands that do not
+// require loading or creating config.toml (so they work in read-only environments).
+func shouldSkipInitConfig(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	switch cmd.Name() {
+	case "version", "init", "help", "completion", "__complete", "__completeNoDesc":
+		return true
+	}
+	for p := cmd.Parent(); p != nil; p = p.Parent() {
+		if p.Name() == "completion" {
+			return true
+		}
+	}
+	return false
+}
+
 // initConfig reads in config file and ENV variables if set.
-func initConfig() {
-	if configFile == "" {
+func initConfig() error {
+	cfgPath := configFile
+	if cfgPath == "" {
 		dir, err := config.GetDefaultConfigDir()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "%v", err)
-			os.Exit(1)
+			return err
 		}
-		configFile = filepath.Join(dir, "config.toml")
+		cfgPath = filepath.Join(dir, "config.toml")
 	}
 
-	absPath, err := path.NewAbsolutePath(configFile)
+	absPath, err := path.NewAbsolutePath(cfgPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
+		return err
 	}
 
-	if err := config.Conf.Load(absPath); err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
-	}
+	return config.Conf.Load(absPath)
 }

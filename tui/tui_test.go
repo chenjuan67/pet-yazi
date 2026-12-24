@@ -263,7 +263,7 @@ func TestView_LongCommandAndCJKNeverOverflowWidthOrHeight(t *testing.T) {
 	}
 }
 
-func TestModel_DescriptionTagOnlySearchAndLeftColumnTagSearch(t *testing.T) {
+func TestModel_UnifiedSearchTagPrefixAndLeftColumnTagSearch(t *testing.T) {
 	snips := []snippet.SnippetInfo{
 		{
 			Filename:    "/tmp/snippet.toml",
@@ -276,6 +276,12 @@ func TestModel_DescriptionTagOnlySearchAndLeftColumnTagSearch(t *testing.T) {
 			Description: "check branches",
 			Command:     "git branch -a",
 			Tag:         []string{"git"},
+		},
+		{
+			Filename:    "/tmp/snippet.toml",
+			Description: "secretflag123 helper",
+			Command:     "echo hi",
+			Tag:         []string{"util"},
 		},
 	}
 
@@ -290,8 +296,19 @@ func TestModel_DescriptionTagOnlySearchAndLeftColumnTagSearch(t *testing.T) {
 		}
 	}
 
-	// Middle column search: "secretflag123" is ONLY in Command -> must NOT match
-	res := FilterAndSort(snips, Category{Kind: CategoryAll}, "secretflag123", SortDescription, nil)
+	// Unified search: matches Command ("secretflag123") AND Description, ranking Description match higher under SortFrecency
+	res := FilterAndSort(snips, Category{Kind: CategoryAll}, "secretflag123", SortFrecency, nil)
+	require.Len(t, res, 2)
+	assert.Equal(t, "secretflag123 helper", res[0].Description, "Description match should rank above Command-only match")
+	assert.Equal(t, "list containers", res[1].Description)
+
+	// Explicit #tag prefix token combined with free keyword
+	res = FilterAndSort(snips, Category{Kind: CategoryAll}, "#docker secretflag123", SortDescription, nil)
+	require.Len(t, res, 1)
+	assert.Equal(t, "list containers", res[0].Description)
+
+	// Non-matching #tag returns empty even if free keyword matches elsewhere
+	res = FilterAndSort(snips, Category{Kind: CategoryAll}, "#git docker", SortDescription, nil)
 	assert.Empty(t, res)
 
 	// Middle column search: matches Description ("containers") and Tag ("ops")
@@ -329,7 +346,7 @@ func TestModel_DescriptionTagOnlySearchAndLeftColumnTagSearch(t *testing.T) {
 	assert.Equal(t, "docker", m.activeCategory().Name)
 	assert.Equal(t, focusList, m.focus)
 
-	// Middle column 'f' filter: Esc inside 'f' immediately cancels & clears (non-persistent)
+	// Middle column 'f' filter: 1st Esc leaves FLT into NOR preserving query; 2nd Esc clears query and restores list
 	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
 	m = u.(Model)
 	for _, r := range "nomatchxyz" {
@@ -340,6 +357,11 @@ func TestModel_DescriptionTagOnlySearchAndLeftColumnTagSearch(t *testing.T) {
 	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = u.(Model)
 	assert.False(t, m.searching)
+	assert.Equal(t, "nomatchxyz", m.searchInput.Value())
+	assert.Empty(t, m.filtered)
+
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(Model)
 	assert.Equal(t, "", m.searchInput.Value())
 	assert.Len(t, m.filtered, 1)
 }
@@ -861,27 +883,247 @@ func TestFuzzySubsequence_RuneAware(t *testing.T) {
 	assert.False(t, fuzzySubsequence("查看容器日志", "不存在"))
 }
 
-func TestModel_StartFilterOption(t *testing.T) {
+func TestModel_StartFilterOptionAndOneStepActions(t *testing.T) {
 	snips := []snippet.SnippetInfo{
 		{Filename: "/tmp/snippet.toml", Description: "pio run", Command: "pio run -t compiledb", Tag: []string{"pio"}},
 		{Filename: "/tmp/snippet.toml", Description: "git status", Command: "git status", Tag: []string{"git"}},
 	}
-	m := NewModel(snips, nil, Options{StartFilter: true})
+	m := NewModel(snips, nil, Options{StartFilter: true, SortBy: "description"})
 	assert.True(t, m.searching)
 	assert.True(t, m.searchInput.Focused())
 	assert.Contains(t, m.View(), "FLT")
 
+	// Ctrl+J / Ctrl+K navigate directly inside FLT mode
+	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+	m = u.(Model)
+	assert.Equal(t, 1, m.cursor)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	m = u.(Model)
+	assert.Equal(t, 0, m.cursor)
+
 	// Typing immediately filters without pressing 'f' first
 	for _, r := range "pio" {
-		u, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 		m = u.(Model)
 	}
 	require.Len(t, m.filtered, 1)
 	assert.Equal(t, "pio run", m.filtered[0].Description)
 
-	// Esc exits filter mode and restores full list
-	u, _ := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	// 1st Esc exits FLT into NOR while preserving the filter
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m = u.(Model)
 	assert.False(t, m.searching)
+	assert.Equal(t, "pio", m.searchInput.Value())
+	assert.Len(t, m.filtered, 1)
+
+	// 2nd Esc in NOR clears the filter and restores full list
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(Model)
+	assert.Equal(t, "", m.searchInput.Value())
 	assert.Len(t, m.filtered, 2)
+
+	// One-step Enter in FLT directly triggers ActionInsert
+	mInsert := NewModel(snips, nil, Options{StartFilter: true, Query: "pio"})
+	u, cmd := mInsert.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mInsert = u.(Model)
+	assert.NotNil(t, cmd)
+	assert.Equal(t, ActionInsert, mInsert.Result().Action)
+	assert.Equal(t, "pio run -t compiledb", mInsert.Result().Command)
+
+	// One-step Ctrl+X in FLT directly triggers ActionExec
+	mExec := NewModel(snips, nil, Options{StartFilter: true, Query: "git"})
+	u, cmd = mExec.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	mExec = u.(Model)
+	assert.NotNil(t, cmd)
+	assert.Equal(t, ActionExec, mExec.Result().Action)
+	assert.Equal(t, "git status", mExec.Result().Command)
+
+	// One-step Ctrl+Y in FLT directly triggers ActionClip
+	mClip := NewModel(snips, nil, Options{StartFilter: true, Query: "git"})
+	u, cmd = mClip.Update(tea.KeyMsg{Type: tea.KeyCtrlY})
+	mClip = u.(Model)
+	assert.NotNil(t, cmd)
+	assert.Equal(t, ActionClip, mClip.Result().Action)
+	assert.Equal(t, "git status", mClip.Result().Command)
+}
+
+func TestModel_HelpOverlay(t *testing.T) {
+	snips := []snippet.SnippetInfo{
+		{Filename: "/tmp/snippet.toml", Description: "pio run", Command: "pio run -t compiledb", Tag: []string{"pio"}},
+	}
+
+	// F1 from FLT opens help and Esc restores FLT
+	m := NewModel(snips, nil, Options{StartFilter: true})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyF1})
+	m = u.(Model)
+	assert.Equal(t, modeHelp, m.mode)
+	view := m.View()
+	assert.Contains(t, view, "HLP")
+	assert.Contains(t, view, "Keybindings")
+	assert.Contains(t, view, "Ctrl+X")
+
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(Model)
+	assert.Equal(t, modeBrowse, m.mode)
+	assert.True(t, m.searching)
+
+	// g -> ? from NOR opens help and q returns to NOR
+	m2 := NewModel(snips, nil, Options{StartFilter: false})
+	u, _ = m2.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m2 = u.(Model)
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	m2 = u.(Model)
+	assert.Contains(t, m2.View(), "? → Help")
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	m2 = u.(Model)
+	assert.Equal(t, modeHelp, m2.mode)
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	m2 = u.(Model)
+	assert.Equal(t, modeBrowse, m2.mode)
+	assert.False(t, m2.searching)
+}
+
+func TestLoadYaziTheme(t *testing.T) {
+	defer ApplyTheme(DefaultThemePalette())
+
+	// Missing path falls back to built-in Catppuccin Mocha defaults
+	def := DefaultThemePalette()
+	fallback := LoadYaziTheme(filepath.Join(t.TempDir(), "does-not-exist.toml"))
+	assert.Equal(t, def, fallback)
+
+	// Custom Yazi theme.toml overrides mapped fields and preserves unspecified defaults
+	themePath := filepath.Join(t.TempDir(), "theme.toml")
+	raw := `
+[mgr]
+cwd = { fg = "#7dcfff" }
+border_style = { fg = "#565f89" }
+find_keyword = { fg = "#e0af68", bold = true }
+
+[mode]
+normal_main = { fg = "#1a1b26", bg = "#7aa2f7", bold = true }
+normal_alt = { fg = "#7aa2f7", bg = "#1f2335" }
+select_main = { fg = "#1a1b26", bg = "#9ece6a", bold = true }
+
+[which]
+desc = { fg = "#bb9af7" }
+rest = { fg = "#a9b1d6" }
+
+[notify]
+title_error = { fg = "#f7768e" }
+`
+	require.NoError(t, os.WriteFile(themePath, []byte(raw), 0o600))
+	loaded := LoadYaziTheme(themePath)
+	assert.Equal(t, lipgloss.Color("#1a1b26"), loaded.Base)
+	assert.Equal(t, lipgloss.Color("#1f2335"), loaded.Surface0)
+	assert.Equal(t, lipgloss.Color("#565f89"), loaded.Overlay1)
+	assert.Equal(t, lipgloss.Color("#a9b1d6"), loaded.Overlay2)
+	assert.Equal(t, lipgloss.Color("#7aa2f7"), loaded.Blue)
+	assert.Equal(t, lipgloss.Color("#7dcfff"), loaded.Teal)
+	assert.Equal(t, lipgloss.Color("#9ece6a"), loaded.Green)
+	assert.Equal(t, lipgloss.Color("#bb9af7"), loaded.Pink)
+	assert.Equal(t, lipgloss.Color("#e0af68"), loaded.Yellow)
+	assert.Equal(t, lipgloss.Color("#f7768e"), loaded.Red)
+	assert.Equal(t, def.Peach, loaded.Peach)
+
+	ApplyTheme(loaded)
+	assert.Equal(t, loaded, activeTheme)
+}
+
+func TestModel_StatsDashboardTabsJumpAndBounds(t *testing.T) {
+	now := time.Now().UTC()
+	s1 := snippet.SnippetInfo{
+		Filename:    "/home/user/.config/pet/snippet.toml",
+		Description: "pio build",
+		Command:     "pio run -t compiledb",
+		Tag:         []string{"pio", "build"},
+	}
+	s2 := snippet.SnippetInfo{
+		Filename:    "/tmp/repo/.pet.toml",
+		Description: "docker logs",
+		Command:     "docker logs -f <container>",
+		Tag:         []string{"docker"},
+	}
+	s3 := snippet.SnippetInfo{
+		Filename:    "/home/user/.config/pet/snippet.toml",
+		Description: "dusty unused cmd",
+		Command:     "echo never used",
+		Tag:         []string{"misc"},
+	}
+	frec := &snippet.FrecencyStore{
+		Entries: map[string]snippet.FrecencyEntry{
+			snippet.SnippetKey(s1): {Count: 9, LastUsed: now.Add(-1 * time.Hour)},
+			snippet.SnippetKey(s2): {Count: 3, LastUsed: now.Add(-24 * time.Hour)},
+		},
+	}
+
+	// 1. F2 from FLT opens stats dashboard and Esc restores FLT
+	m := NewModel([]snippet.SnippetInfo{s1, s2, s3}, frec, Options{StartFilter: true})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyF2})
+	m = u.(Model)
+	assert.Equal(t, modeStats, m.mode)
+	assert.Equal(t, statsTabOverview, m.statsTab)
+	view := m.View()
+	assert.Contains(t, view, "STS")
+	assert.Contains(t, view, "Top Used Snippets")
+	assert.Contains(t, view, "Tag Distribution")
+	assert.Contains(t, view, "Library Hygiene")
+
+	// Verify strict width/height bounds across all 4 tabs and common terminal sizes
+	for _, sz := range [][2]int{{80, 24}, {100, 28}, {120, 30}} {
+		u, _ = m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		m = u.(Model)
+		for tab := statsTabOverview; tab < statsTabCount; tab++ {
+			m.statsTab = tab
+			out := m.View()
+			lines := strings.Split(out, "\n")
+			assert.LessOrEqual(t, len(lines), sz[1], "stats height overflow at %dx%d tab=%d", sz[0], sz[1], tab)
+			for li, line := range lines {
+				assert.LessOrEqual(t, lipgloss.Width(line), sz[0], "stats width overflow at %dx%d tab=%d line=%d", sz[0], sz[1], tab, li)
+			}
+		}
+	}
+
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = u.(Model)
+	assert.Equal(t, modeBrowse, m.mode)
+	assert.True(t, m.searching)
+
+	// 2. g -> i from NOR opens stats; Tab to Tags -> Enter jumps directly to tag category
+	m2 := NewModel([]snippet.SnippetInfo{s1, s2, s3}, frec, Options{StartFilter: false})
+	u, _ = m2.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m2 = u.(Model)
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'g'}})
+	m2 = u.(Model)
+	assert.Contains(t, m2.View(), "i → Stats")
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	m2 = u.(Model)
+	assert.Equal(t, modeStats, m2.mode)
+
+	// Switch to Tags tab ('3') and press Enter -> jumps to first tag category
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	m2 = u.(Model)
+	assert.Equal(t, statsTabTags, m2.statsTab)
+	firstTag := m2.statsReport.TagStats[0].Name
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = u.(Model)
+	assert.Equal(t, modeBrowse, m2.mode)
+	assert.Equal(t, CategoryTag, m2.activeCategory().Kind)
+	assert.Equal(t, firstTag, m2.activeCategory().Name)
+
+	// 3. Re-open stats -> Unused tab ('4') -> Enter jumps directly to "dusty unused cmd"
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyF2})
+	m2 = u.(Model)
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	m2 = u.(Model)
+	assert.Equal(t, statsTabUnused, m2.statsTab)
+	require.Len(t, m2.statsReport.UnusedList, 1)
+	u, _ = m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m2 = u.(Model)
+	assert.Equal(t, modeBrowse, m2.mode)
+	assert.Equal(t, CategoryAll, m2.activeCategory().Kind)
+	assert.Equal(t, "dusty unused cmd", m2.filtered[m2.cursor].Description)
 }

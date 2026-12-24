@@ -21,6 +21,8 @@ const (
 	modeParams
 	modeConfirmDelete
 	modeEditError
+	modeHelp
+	modeStats
 )
 
 type focusPane int
@@ -120,6 +122,16 @@ type Model struct {
 
 	// Pending external single-snippet edit/new retry state (when edited TOML fails validation)
 	editRetry *pendingEditRetry
+
+	// Remember whether filter input was active before opening help overlay
+	helpPrevSearching bool
+
+	// Interactive statistics dashboard overlay state
+	statsReport        snippet.StatsReport
+	statsTab           statsTab
+	statsCursor        int
+	statsScroll        int
+	statsPrevSearching bool
 
 	// Delete confirmation targets (single or batch)
 	deleteTargets []snippet.SnippetInfo
@@ -723,6 +735,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateConfirmDelete(msg)
 		case modeEditError:
 			return m.updateEditError(msg)
+		case modeHelp:
+			return m.updateHelp(msg)
+		case modeStats:
+			return m.updateStats(msg)
 		}
 	default:
 		// Forward non-key messages (e.g. cursor blink ticks) to active text inputs.
@@ -855,31 +871,60 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// Middle-column filter input active ('f') — transient like Yazi
+	// Middle-column filter input active ('f')
 	if m.searching {
 		switch key {
 		case "ctrl+c":
 			m.result = Result{Action: ActionNone}
 			return m, tea.Quit
-		case "esc":
+		case "f1", "ctrl+/":
+			m.helpPrevSearching = true
 			m.searching = false
 			m.searchInput.Blur()
-			m.searchInput.SetValue("")
-			m.refreshFiltered()
+			m.mode = modeHelp
+			return m, nil
+		case "f2":
+			m.openStats(true)
+			return m, nil
+		case "esc":
+			// First Esc leaves filter input into NOR browse mode while preserving filtered results
+			// (a second Esc in NOR clears the filter query; a third exits).
+			m.searching = false
+			m.searchInput.Blur()
 			return m, nil
 		case "enter":
+			// One-step Enter directly inserts the highlighted snippet into the shell prompt
 			m.searching = false
 			m.searchInput.Blur()
-			return m, nil
-		case "down", "ctrl+n":
+			if len(m.filtered) == 0 {
+				return m, nil
+			}
+			return m, m.triggerAction(ActionInsert)
+		case "ctrl+x":
+			m.searching = false
+			m.searchInput.Blur()
+			if len(m.filtered) == 0 {
+				return m, nil
+			}
+			return m, m.triggerAction(ActionExec)
+		case "ctrl+y":
+			m.searching = false
+			m.searchInput.Blur()
+			if len(m.filtered) == 0 {
+				return m, nil
+			}
+			return m, m.triggerAction(ActionClip)
+		case "down", "ctrl+n", "ctrl+j":
 			if len(m.filtered) > 0 {
 				m.cursor = (m.cursor + 1) % len(m.filtered)
+				m.previewScroll = 0
 				m.ensureCursorVisible()
 			}
 			return m, nil
-		case "up", "ctrl+p":
+		case "up", "ctrl+p", "ctrl+k":
 			if len(m.filtered) > 0 {
 				m.cursor = (m.cursor - 1 + len(m.filtered)) % len(m.filtered)
+				m.previewScroll = 0
 				m.ensureCursorVisible()
 			}
 			return m, nil
@@ -923,6 +968,11 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						break
 					}
 				}
+			case "i":
+				m.openStats(false)
+			case "?":
+				m.helpPrevSearching = false
+				m.mode = modeHelp
 			}
 			return m, nil
 		case whichKeySort:
@@ -956,6 +1006,13 @@ func (m Model) updateBrowse(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		m.result = Result{Action: ActionNone}
 		return m, tea.Quit
+	case "f1", "ctrl+/":
+		m.helpPrevSearching = false
+		m.mode = modeHelp
+		return m, nil
+	case "f2":
+		m.openStats(false)
+		return m, nil
 	case "esc":
 		if len(m.selected) > 0 {
 			m.selected = make(map[string]snippet.SnippetInfo)
@@ -1309,6 +1366,23 @@ func (m Model) updateEditError(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.result = Result{Action: ActionNone}
 		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m Model) updateHelp(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "ctrl+c":
+		m.result = Result{Action: ActionNone}
+		return m, tea.Quit
+	case "esc", "q", "f1", "ctrl+/", "enter":
+		m.mode = modeBrowse
+		if m.helpPrevSearching {
+			m.helpPrevSearching = false
+			m.searching = true
+			m.searchInput.Focus()
+			return m, textinput.Blink
+		}
 	}
 	return m, nil
 }

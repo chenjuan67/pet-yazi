@@ -188,3 +188,121 @@ func TestPrev_PrintAndExecuteWithWorkDirOverride(t *testing.T) {
 	_, statErr := os.Stat(histFile)
 	assert.NoError(t, statErr)
 }
+
+func TestSave_ExternalEditorFlow(t *testing.T) {
+	origConf := config.Conf
+	defer func() {
+		config.Conf = origConf
+		resetFlags()
+	}()
+
+	tmpDir := t.TempDir()
+	snippetFile := filepath.Join(tmpDir, "snippet.toml")
+	saveSnippetsToFile(t, snippetFile, snippet.Snippets{
+		Snippets: []snippet.SnippetInfo{
+			{Description: "existing", Command: "echo existing"},
+		},
+	})
+	config.Conf.General.SnippetFile = snippetFile
+	config.Conf.General.DisableProjectSnippets = true
+
+	// 1. Unchanged template -> Canceled without touching snippet.toml
+	var out bytes.Buffer
+	err := _save(strings.NewReader(""), &out, "docker ps -a", []string{"docker"}, func(filePath string, line int) error {
+		assert.Equal(t, 2, line)
+		data, readErr := os.ReadFile(filePath)
+		require.NoError(t, readErr)
+		assert.Contains(t, string(data), `command = "docker ps -a"`)
+		assert.Contains(t, string(data), `tag = ["docker"]`)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "Canceled")
+
+	// 2. Invalid TOML on first try -> retry ('y') -> valid TOML saved atomically
+	out.Reset()
+	attempt := 0
+	err = _save(strings.NewReader("y\n"), &out, "pio run -t compiledb", nil, func(filePath string, line int) error {
+		attempt++
+		if attempt == 1 {
+			return os.WriteFile(filePath, []byte("[[snippets]]\n  description = \"unclosed\n"), 0o600)
+		}
+		return os.WriteFile(filePath, []byte("[[snippets]]\n  description = \"pio compile\"\n  command = \"pio run -t compiledb\"\n  tag = [\"pio\", \"build\"]\n"), 0o600)
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, attempt)
+	assert.Contains(t, out.String(), "Invalid snippet TOML")
+	assert.Contains(t, out.String(), "Added [pio compile]")
+
+	var loaded snippet.Snippets
+	loadSnippetsFromFile(t, snippetFile, &loaded)
+	require.Len(t, loaded.Snippets, 2)
+	assert.Equal(t, "pio compile", loaded.Snippets[1].Description)
+	assert.Equal(t, "pio run -t compiledb", loaded.Snippets[1].Command)
+	assert.Equal(t, []string{"pio", "build"}, loaded.Snippets[1].Tag)
+
+	// 3. Duplicate description -> declined ('n') -> Canceled
+	out.Reset()
+	err = _save(strings.NewReader("n\n"), &out, "echo dup", nil, func(filePath string, line int) error {
+		return os.WriteFile(filePath, []byte("[[snippets]]\n  description = \"existing\"\n  command = \"echo dup\"\n"), 0o600)
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "already exists")
+	assert.Contains(t, out.String(), "Canceled")
+}
+
+func TestStats_TextJSONAndYAML(t *testing.T) {
+	origConf := config.Conf
+	defer func() {
+		config.Conf = origConf
+		resetFlags()
+	}()
+
+	tmpDir := t.TempDir()
+	snippetFile := filepath.Join(tmpDir, "snippet.toml")
+	frecFile := filepath.Join(tmpDir, "frecency.json")
+	t.Setenv("PET_FRECENCY_FILE", frecFile)
+
+	s1 := snippet.SnippetInfo{Description: "pio run", Command: "pio run -t compiledb", Tag: []string{"pio"}}
+	s2 := snippet.SnippetInfo{Description: "unused cmd", Command: "echo unused", Tag: []string{"misc"}}
+	saveSnippetsToFile(t, snippetFile, snippet.Snippets{Snippets: []snippet.SnippetInfo{s1, s2}})
+	config.Conf.General.SnippetFile = snippetFile
+	config.Conf.General.DisableProjectSnippets = true
+
+	require.NoError(t, snippet.RecordUsage(s1))
+	require.NoError(t, snippet.RecordUsage(s1))
+
+	// 1. Text mode
+	resetFlags()
+	var textBuf bytes.Buffer
+	require.NoError(t, _stats(&textBuf, 10, true))
+	textOut := textBuf.String()
+	assert.Contains(t, textOut, "pet-yazi Statistics Dashboard")
+	assert.Contains(t, textOut, "pio run")
+	assert.Contains(t, textOut, "unused cmd")
+	assert.Contains(t, textOut, "Tag Distribution")
+
+	// 2. JSON mode
+	resetFlags()
+	config.Flag.JSON = true
+	var jsonBuf bytes.Buffer
+	require.NoError(t, _stats(&jsonBuf, 10, false))
+	var rep snippet.StatsReport
+	require.NoError(t, json.Unmarshal(jsonBuf.Bytes(), &rep))
+	assert.Equal(t, 2, rep.TotalSnippets)
+	assert.Equal(t, 2, rep.TotalUses)
+	assert.Equal(t, 1, rep.UsedSnippets)
+	assert.Equal(t, 1, rep.UnusedSnippets)
+	require.Len(t, rep.TopUsed, 1)
+	assert.Equal(t, "pio run", rep.TopUsed[0].Snippet.Description)
+
+	// 3. YAML mode
+	resetFlags()
+	config.Flag.YAML = true
+	var yamlBuf bytes.Buffer
+	require.NoError(t, _stats(&yamlBuf, 10, false))
+	var repYAML snippet.StatsReport
+	require.NoError(t, yaml.Unmarshal(yamlBuf.Bytes(), &repYAML))
+	assert.Equal(t, 2, repYAML.TotalSnippets)
+	assert.Equal(t, 2, repYAML.TotalUses)
+}

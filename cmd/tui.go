@@ -3,7 +3,7 @@ package cmd
 import (
 	"fmt"
 	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/atotto/clipboard"
@@ -19,15 +19,18 @@ import (
 var tuiCmdFile string
 
 var tuiCmd = &cobra.Command{
-	Use:   "tui",
-	Short: "Launch the Yazi-style three-column interactive TUI",
-	Long: `Launch pet's standalone three-column interactive TUI (Categories/Tags | Snippets | Preview).
-Tip: Running 'pet' without subcommands launches this TUI directly.
+	Use:   "tui [query...]",
+	Short: "Launch the Yazi-style two-column interactive TUI",
+	Long: `Launch pet's standalone two-column interactive TUI (Categories/Tags | Snippets + adaptive bottom detail strip).
+Tip: Running 'pet' or 'pet <query>' directly launches this TUI.
 Use 'eval "$(pet init zsh)"' (or bash/fish/pwsh) to bind 'p' for instant shell-integrated launch.`,
+	Args: cobra.ArbitraryArgs,
 	RunE: runTUI,
 }
 
 func runTUI(cmd *cobra.Command, args []string) error {
+	tui.ApplyTheme(tui.LoadYaziTheme(""))
+
 	var snippets snippet.Snippets
 	if err := snippets.Load(true); err != nil {
 		return err
@@ -46,9 +49,14 @@ func runTUI(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	query := config.Flag.Query
+	if query == "" && len(args) > 0 {
+		query = strings.Join(args, " ")
+	}
+
 	model := tui.NewModel(snippets.Snippets, frec, tui.Options{
 		InitialTag:  config.Flag.FilterTag,
-		Query:       config.Flag.Query,
+		Query:       query,
 		SortBy:      config.Conf.General.SortBy,
 		StartFilter: true,
 		SyncFunc:    syncFn,
@@ -140,28 +148,6 @@ func runTUI(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		fmt.Fprintf(os.Stdout, "Copied: %s\n", res.Command)
-		return nil
-
-	case tui.ActionEdit:
-		targetFile := res.Snippet.Filename
-		if targetFile == "" {
-			targetFile = config.Conf.General.SnippetFile
-		}
-		absPath, err := path.NewAbsolutePath(targetFile)
-		if err != nil {
-			return err
-		}
-		before := fileContent(absPath)
-		if err := editFile(config.Conf.General.Editor, absPath, 1); err != nil {
-			return err
-		}
-		if before != fileContent(absPath) && config.Conf.IsAutoSyncEnabled() {
-			if mainAbs, err := path.NewAbsolutePath(config.Conf.General.SnippetFile); err == nil {
-				if filepath.Clean(mainAbs.Get()) == filepath.Clean(absPath.Get()) {
-					return petSync.AutoSync(mainAbs)
-				}
-			}
-		}
 		return nil
 
 	case tui.ActionPrev:

@@ -134,6 +134,13 @@ func formatSnippetTOML(s snippet.SnippetInfo) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// ParseSnippetTOML strictly validates raw TOML text and returns a single SnippetInfo.
+// Accepts both [[snippets]] / [[Snippets]] table-array form and bare top-level keys,
+// rejecting syntax errors, unknown keys, wrong types, multiple entries, or empty required fields.
+func ParseSnippetTOML(raw string, orig snippet.SnippetInfo) (snippet.SnippetInfo, error) {
+	return parseSnippetTOML(raw, orig)
+}
+
 // parseSnippetTOML strictly validates raw TOML text and returns a single SnippetInfo.
 // Accepts both [[snippets]] / [[Snippets]] table-array form and bare top-level keys,
 // rejecting syntax errors, unknown keys, wrong types, multiple entries, or empty required fields.
@@ -299,18 +306,24 @@ func buildEditorExecCmd(filePath string) (*exec.Cmd, error) {
 	return exec.Command(parts[0], args...), nil
 }
 
-// formatNewSnippetTemplate builds the starter TOML template opened in Vim when pressing 'a'.
-func formatNewSnippetTemplate(defaultTags []string) string {
+// FormatNewSnippetTemplate builds the starter TOML template opened in Vim when creating a new snippet.
+// If initialCmd is non-empty (e.g. from `p save`), it is pre-filled into the command field.
+func FormatNewSnippetTemplate(defaultTags []string, initialCmd string) string {
 	var b strings.Builder
 	b.WriteString("[[snippets]]\n")
 	b.WriteString("  description = \"\"\n")
-	b.WriteString("  command = \"\"\n")
+	b.WriteString("  command = " + formatTOMLValueString(initialCmd, true) + "\n")
 	b.WriteString("  tag = " + formatTOMLStringArray(defaultTags) + "\n")
 	b.WriteString("  # Optional fields:\n")
 	b.WriteString("  # output = \"\"\n")
 	b.WriteString("  # shell = [\"bash\", \"-c\"]\n")
 	b.WriteString("  # workdir = \"\"\n")
 	return b.String()
+}
+
+// formatNewSnippetTemplate builds the starter TOML template opened in Vim when pressing 'a'.
+func formatNewSnippetTemplate(defaultTags []string) string {
+	return FormatNewSnippetTemplate(defaultTags, "")
 }
 
 func (m *Model) launchNewSnippetEdit() tea.Cmd {

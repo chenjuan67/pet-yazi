@@ -24,7 +24,9 @@ var initCmd = &cobra.Command{
 	Long: `Print a shell wrapper function (default name: p) modeled after Yazi's 'y' wrapper.
 In pet's TUI:
   - Press Enter to place the command onto your shell prompt without executing (Zsh print -z / Fish commandline -r).
-  - Press x to execute the command immediately in your current shell (cd/export take effect & saved to history).
+  - Press x (or Ctrl+X in Filter mode) to execute immediately in your current shell (cd/export take effect & saved to history).
+  - Run 'p <query>' to open the TUI pre-filtered.
+  - Run 'p save' to save your previous shell command as a snippet via $EDITOR/vim.
 
 Example:
   eval "$(pet init zsh)"   # add to ~/.zshrc
@@ -88,6 +90,15 @@ func writeInitScriptWithBin(w io.Writer, shellName, funcName, binName string) er
 	switch strings.ToLower(strings.TrimSpace(shellName)) {
 	case "zsh":
 		fmt.Fprintf(w, `function %s() {
+  if [ "$#" -eq 1 ] && [ "$1" = "save" ]; then
+    local last="$(fc -ln -1 -1 2>/dev/null)"
+    if [ -n "$last" ]; then
+      %s save -- "$last"
+    else
+      %s save
+    fi
+    return $?
+  fi
   local tmp="$(mktemp -t "pet-cmd.XXXXXX")" || return 1
   trap 'rm -f -- "$tmp"' EXIT INT TERM
   %s --cmd-file="$tmp" "$@"
@@ -111,9 +122,18 @@ func writeInitScriptWithBin(w io.Writer, shellName, funcName, binName string) er
   trap - EXIT INT TERM
   return $ret
 }
-`, funcName, invokePosix)
+`, funcName, invokePosix, invokePosix, invokePosix)
 	case "bash":
 		fmt.Fprintf(w, `function %s() {
+  if [ "$#" -eq 1 ] && [ "$1" = "save" ]; then
+    local last="$(fc -ln -1 -1 2>/dev/null)"
+    if [ -n "$last" ]; then
+      %s save -- "$last"
+    else
+      %s save
+    fi
+    return $?
+  fi
   local tmp="$(mktemp -t "pet-cmd.XXXXXX")" || return 1
   %s --cmd-file="$tmp" "$@"
   local ret=$?
@@ -148,9 +168,22 @@ func writeInitScriptWithBin(w io.Writer, shellName, funcName, binName string) er
   rm -f -- "$tmp"
   return $ret
 }
-`, funcName, invokePosix)
+`, funcName, invokePosix, invokePosix, invokePosix)
 	case "fish":
+		fishSaveSelf := shellSingleQuote(funcName + " save")
 		fmt.Fprintf(w, `function %s
+  if test (count $argv) -eq 1; and test "$argv[1]" = "save"
+    set -l last "$history[1]"
+    if test "$last" = %s; and test (count $history) -ge 2
+      set last "$history[2]"
+    end
+    if test -n "$last"
+      %s save -- "$last"
+    else
+      %s save
+    end
+    return $status
+  end
   set -l tmp (mktemp -t "pet-cmd.XXXXXX"); or return 1
   %s --cmd-file="$tmp" $argv
   set -l ret $status
@@ -170,10 +203,27 @@ func writeInitScriptWithBin(w io.Writer, shellName, funcName, binName string) er
   rm -f -- "$tmp"
   return $ret
 end
-`, funcName, invokePosix)
+`, funcName, fishSaveSelf, invokePosix, invokePosix, invokePosix)
 	case "pwsh", "powershell":
 		pwshBin := pwshSingleQuote(binName)
+		pwshSaveSelf := pwshSingleQuote(funcName + " save")
 		fmt.Fprintf(w, `function %s {
+  if ($args.Count -eq 1 -and $args[0] -eq 'save') {
+    $hist = @(Get-History -Count 2 -ErrorAction SilentlyContinue)
+    $last = ''
+    if ($hist.Count -gt 0) {
+      $last = $hist[$hist.Count - 1].CommandLine
+      if ($last.Trim() -eq %s -and $hist.Count -ge 2) {
+        $last = $hist[$hist.Count - 2].CommandLine
+      }
+    }
+    if ($last) {
+      & %s save -- $last
+    } else {
+      & %s save
+    }
+    return
+  }
   $tmp = [System.IO.Path]::GetTempFileName()
   try {
     & %s --cmd-file="$tmp" @args
@@ -198,7 +248,7 @@ end
     Remove-Item -Force -ErrorAction SilentlyContinue $tmp
   }
 }
-`, funcName, pwshBin)
+`, funcName, pwshSaveSelf, pwshBin, pwshBin, pwshBin)
 	default:
 		return fmt.Errorf("unsupported shell %q (expected zsh, bash, fish, or pwsh)", shellName)
 	}

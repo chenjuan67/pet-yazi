@@ -16,7 +16,6 @@ const (
 	ActionInsert
 	ActionExec
 	ActionClip
-	ActionEdit
 	ActionPrev
 )
 
@@ -152,19 +151,97 @@ func BuildCategories(all []snippet.SnippetInfo, frec *snippet.FrecencyStore) []C
 	return append(cats, tagList...)
 }
 
-// SnippetMatchesQuery checks if a snippet matches query against Description + Tag only.
-func SnippetMatchesQuery(s snippet.SnippetInfo, query string) bool {
-	qTokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
-	if len(qTokens) == 0 {
-		return false
-	}
-	haystack := strings.ToLower(s.Description + " " + strings.Join(s.Tag, " "))
-	for _, tok := range qTokens {
-		if !strings.Contains(haystack, tok) && !fuzzySubsequence(haystack, tok) {
-			return false
+func parseSearchQuery(query string) (tagTokens []string, textTokens []string) {
+	for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(query))) {
+		if strings.HasPrefix(tok, "#") && len(tok) > 1 {
+			tagTokens = append(tagTokens, tok[1:])
+		} else {
+			textTokens = append(textTokens, tok)
 		}
 	}
-	return true
+	return tagTokens, textTokens
+}
+
+// ExtractHighlightTokens returns the non-#tag lowercase search terms for UI match highlighting.
+func ExtractHighlightTokens(query string) []string {
+	_, textTokens := parseSearchQuery(query)
+	return textTokens
+}
+
+// scoreSnippetMatch matches query tokens against Description, Tag, and Command,
+// supporting #tag tokens for explicit tag filtering and returning a relevance score.
+func scoreSnippetMatch(s snippet.SnippetInfo, tagTokens, textTokens []string) (int, bool) {
+	if len(tagTokens) == 0 && len(textTokens) == 0 {
+		return 0, true
+	}
+
+	lowerTags := make([]string, 0, len(s.Tag))
+	for _, t := range s.Tag {
+		t = strings.ToLower(strings.TrimSpace(t))
+		if t != "" {
+			lowerTags = append(lowerTags, t)
+		}
+	}
+
+	score := 0
+	// Explicit #tag tokens must each match at least one tag
+	for _, tt := range tagTokens {
+		best := 0
+		for _, lt := range lowerTags {
+			if lt == tt {
+				best = 50
+				break
+			}
+			if strings.Contains(lt, tt) && best < 35 {
+				best = 35
+			} else if fuzzySubsequence(lt, tt) && best < 15 {
+				best = 15
+			}
+		}
+		if best == 0 {
+			return 0, false
+		}
+		score += best
+	}
+
+	descLower := strings.ToLower(s.Description)
+	tagsJoined := strings.Join(lowerTags, " ")
+	cmdLower := strings.ToLower(s.Command)
+
+	for _, tok := range textTokens {
+		tokScore := 0
+		switch {
+		case strings.HasPrefix(descLower, tok):
+			tokScore = 60
+		case strings.Contains(descLower, tok):
+			tokScore = 40
+		case strings.Contains(tagsJoined, tok):
+			tokScore = 30
+		case strings.Contains(cmdLower, tok):
+			tokScore = 15
+		case fuzzySubsequence(descLower, tok):
+			tokScore = 10
+		case fuzzySubsequence(tagsJoined, tok):
+			tokScore = 8
+		case fuzzySubsequence(cmdLower, tok):
+			tokScore = 4
+		default:
+			return 0, false
+		}
+		score += tokScore
+	}
+
+	return score, true
+}
+
+// SnippetMatchesQuery checks if a snippet matches query against Description, Tag, or Command (with #tag support).
+func SnippetMatchesQuery(s snippet.SnippetInfo, query string) bool {
+	tagTokens, textTokens := parseSearchQuery(query)
+	if len(tagTokens) == 0 && len(textTokens) == 0 {
+		return false
+	}
+	_, ok := scoreSnippetMatch(s, tagTokens, textTokens)
+	return ok
 }
 
 // CategoryMatchesQuery checks if a left-column Tag category matches query.
@@ -199,7 +276,8 @@ func FilterCategories(all []Category, query string) []Category {
 	return out
 }
 
-// FilterAndSort filters snippets by selected category and fuzzy query (Description + Tag only), then sorts by SortMode.
+// FilterAndSort filters snippets by selected category and fuzzy query (Description, Tag, Command, #tag),
+// then sorts by SortMode (with relevance ranking when a query is active under SortFrecency).
 func FilterAndSort(
 	all []snippet.SnippetInfo,
 	cat Category,
@@ -208,9 +286,15 @@ func FilterAndSort(
 	frec *snippet.FrecencyStore,
 ) []snippet.SnippetInfo {
 	now := time.Now().UTC()
-	qTokens := strings.Fields(strings.ToLower(strings.TrimSpace(query)))
+	tagTokens, textTokens := parseSearchQuery(query)
+	hasQuery := len(tagTokens) > 0 || len(textTokens) > 0
 
-	var matched []snippet.SnippetInfo
+	type scoredItem struct {
+		info       snippet.SnippetInfo
+		matchScore int
+	}
+
+	var matched []scoredItem
 	for _, s := range all {
 		switch cat.Kind {
 		case CategoryRecent:
@@ -234,21 +318,16 @@ func FilterAndSort(
 			}
 		}
 
-		if len(qTokens) > 0 {
-			haystack := strings.ToLower(s.Description + " " + strings.Join(s.Tag, " "))
-			ok := true
-			for _, tok := range qTokens {
-				if !strings.Contains(haystack, tok) && !fuzzySubsequence(haystack, tok) {
-					ok = false
-					break
-				}
-			}
+		mScore := 0
+		if hasQuery {
+			var ok bool
+			mScore, ok = scoreSnippetMatch(s, tagTokens, textTokens)
 			if !ok {
 				continue
 			}
 		}
 
-		matched = append(matched, s)
+		matched = append(matched, scoredItem{info: s, matchScore: mScore})
 	}
 
 	switch sortMode {
@@ -256,38 +335,40 @@ func FilterAndSort(
 		sort.SliceStable(matched, func(i, j int) bool {
 			si, sj := 0.0, 0.0
 			if frec != nil {
-				si = frec.Entries[snippet.SnippetKey(matched[i])].Score(now)
-				sj = frec.Entries[snippet.SnippetKey(matched[j])].Score(now)
+				si = frec.Entries[snippet.SnippetKey(matched[i].info)].Score(now)
+				sj = frec.Entries[snippet.SnippetKey(matched[j].info)].Score(now)
 			}
-			if IsProjectSnippet(matched[i]) {
+			if IsProjectSnippet(matched[i].info) {
 				si += 1.5
 			}
-			if IsProjectSnippet(matched[j]) {
+			if IsProjectSnippet(matched[j].info) {
 				sj += 1.5
+			}
+			if hasQuery {
+				si = float64(matched[i].matchScore) + si*3.0
+				sj = float64(matched[j].matchScore) + sj*3.0
 			}
 			return si > sj
 		})
 	case SortDescription:
 		sort.SliceStable(matched, func(i, j int) bool {
-			return strings.ToLower(matched[i].Description) < strings.ToLower(matched[j].Description)
+			return strings.ToLower(matched[i].info.Description) < strings.ToLower(matched[j].info.Description)
 		})
 	case SortCommand:
 		sort.SliceStable(matched, func(i, j int) bool {
-			return strings.ToLower(matched[i].Command) < strings.ToLower(matched[j].Command)
+			return strings.ToLower(matched[i].info.Command) < strings.ToLower(matched[j].info.Command)
 		})
 	case SortRecency:
-		// Sort by original load order descending (newest appended last -> first).
-		// If LoadIndex was not populated (e.g. in-memory test fixtures), reverse slice order.
 		hasLoadIdx := false
 		for _, s := range matched {
-			if s.LoadIndex != 0 {
+			if s.info.LoadIndex != 0 {
 				hasLoadIdx = true
 				break
 			}
 		}
 		if hasLoadIdx {
 			sort.SliceStable(matched, func(i, j int) bool {
-				return matched[i].LoadIndex > matched[j].LoadIndex
+				return matched[i].info.LoadIndex > matched[j].info.LoadIndex
 			})
 		} else {
 			for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
@@ -296,7 +377,11 @@ func FilterAndSort(
 		}
 	}
 
-	return matched
+	out := make([]snippet.SnippetInfo, len(matched))
+	for i, item := range matched {
+		out[i] = item.info
+	}
+	return out
 }
 
 func fuzzySubsequence(haystack, needle string) bool {

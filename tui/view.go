@@ -11,201 +11,51 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
-// Catppuccin Mocha palette synced directly with ~/.config/yazi/theme.toml
-// Transparent overall background (no fill on empty areas) matching [app] overall = { bg = "reset" }.
-const (
-	colBase     = lipgloss.Color("#1e1e2e")
-	colSurface0 = lipgloss.Color("#313244")
-	colSurface1 = lipgloss.Color("#45475a")
-	colSurface2 = lipgloss.Color("#585b70")
-	colOverlay1 = lipgloss.Color("#7f849c")
-	colOverlay2 = lipgloss.Color("#9399b2")
-	colSubtext0 = lipgloss.Color("#a6adc8")
-	colText     = lipgloss.Color("#cdd6f4")
-
-	colBlue     = lipgloss.Color("#89b4fa") // [mode] normal_main, [indicator] current, [input] border
-	colTeal     = lipgloss.Color("#94e2d5") // [mgr] cwd, [which] cand, [notify] title_info
-	colGreen    = lipgloss.Color("#a6e3a1") // [mode] select_main, [mgr] marker_copied, exec
-	colPink     = lipgloss.Color("#f5c2e7") // [mgr] find_position, [pick] active, [which] desc
-	colYellow   = lipgloss.Color("#f9e2af") // [mgr] find_keyword, [notify] title_warn
-	colPeach    = lipgloss.Color("#fab387") // project accent
-	colRed      = lipgloss.Color("#f38ba8") // [notify] title_error, [mgr] marker_cut
-)
-
 var (
-	styleTopPath = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colTeal)
-
-	styleTopMeta = lipgloss.NewStyle().
-			Foreground(colOverlay2)
-
-	styleDivider = lipgloss.NewStyle().
-			Foreground(colSurface2)
-
-	styleModal = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colBlue).
-			Padding(1, 2)
-
-	// Cursor row styles: subtle Surface0 highlight + left accent bar (no glaring neon solid block)
-	styleCursorBarActive = lipgloss.NewStyle().
-				Foreground(colBlue).
-				Background(colSurface0).
-				Bold(true)
-
-	styleCursorBarInactive = lipgloss.NewStyle().
-				Foreground(colSurface2).
-				Background(colSurface0)
-
-	styleCursorDescActive = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colText).
-				Background(colSurface0)
-
-	styleCursorDescInactive = lipgloss.NewStyle().
-				Foreground(colSubtext0).
-				Background(colSurface0)
-
-	styleCursorTagOnRow = lipgloss.NewStyle().
-				Italic(true).
-				Foreground(colPink).
-				Background(colSurface0)
-
-	styleCursorSpaceOnRow = lipgloss.NewStyle().
-				Background(colSurface0)
-
-	// Left-column category styles
-	styleCatNormal = lipgloss.NewStyle().
-			Foreground(colText)
-
-	styleCatCount = lipgloss.NewStyle().
-			Foreground(colOverlay1)
-
-	styleCatActiveBar = lipgloss.NewStyle().
-				Foreground(colBlue).
-				Background(colSurface0).
-				Bold(true)
-
-	styleCatActiveTagBar = lipgloss.NewStyle().
-				Foreground(colPink).
-				Background(colSurface0).
-				Bold(true)
-
-	styleCatActiveText = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colText).
-				Background(colSurface0)
-
-	styleCatActiveTagText = lipgloss.NewStyle().
-				Bold(true).
-				Italic(true).
-				Foreground(colPink).
-				Background(colSurface0)
-
-	styleCatActiveCount = lipgloss.NewStyle().
-				Foreground(colSubtext0).
-				Background(colSurface0)
-
-	// Non-cursor row styles
-	styleDescNormal = lipgloss.NewStyle().
-			Foreground(colText)
-
-	styleCmdDim = lipgloss.NewStyle().
-			Foreground(colOverlay1)
-
-	styleCmdActive = lipgloss.NewStyle().
-			Foreground(colSubtext0)
-
-	styleSelectMark = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colGreen)
-
-	styleTag = lipgloss.NewStyle().
-			Foreground(colPink).
-			Italic(true)
-
-	styleFindMatch = lipgloss.NewStyle().
-			Foreground(colYellow).
-			Italic(true).
-			Underline(true)
-
-	styleParamToken = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colYellow)
-
-	styleProjectBadge = lipgloss.NewStyle().
-				Foreground(colPeach).
-				Bold(true)
-
-	styleDim = lipgloss.NewStyle().
-			Foreground(colOverlay2)
-
-	styleMuted = lipgloss.NewStyle().
-			Foreground(colSurface2)
-
-	styleLabel = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colBlue)
-
-	stylePromptActive = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(colBlue)
-
-	stylePromptTag = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colPink)
-
-	stylePromptFind = lipgloss.NewStyle().
-			Bold(true).
-			Italic(true).
-			Foreground(colYellow)
-
-	styleCommandBox = lipgloss.NewStyle().
-			Foreground(colText).
-			Background(colSurface0).
-			Padding(0, 1)
-
-	// Yazi-style rounded pill status bar ([status] sep_left/sep_right =  / )
-	styleModeNor = lipgloss.NewStyle().Bold(true).Foreground(colBase).Background(colBlue)
-	styleModeFlt = lipgloss.NewStyle().Bold(true).Foreground(colBase).Background(colTeal)
-	styleModeSel = lipgloss.NewStyle().Bold(true).Foreground(colBase).Background(colGreen)
-	styleModeFnd = lipgloss.NewStyle().Bold(true).Foreground(colBase).Background(colYellow)
-	styleModeErr = lipgloss.NewStyle().Bold(true).Foreground(colBase).Background(colRed)
-
-	styleStatusAlt = lipgloss.NewStyle().
-			Foreground(colText).
-			Background(colSurface0)
-
-	styleWhichKey = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colBlue).
-			Background(colSurface0).
-			Padding(0, 1)
-
-	styleWhichCand = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(colTeal).
-			Background(colSurface0)
-
-	styleWhichSep = lipgloss.NewStyle().
-			Foreground(colSurface2).
-			Background(colSurface0)
-
-	styleWhichDesc = lipgloss.NewStyle().
-			Foreground(colPink).
-			Background(colSurface0)
-
-	styleWhichBg = lipgloss.NewStyle().
-			Background(colSurface0)
-
-	styleErr = lipgloss.NewStyle().
-			Foreground(colRed).
-			Bold(true)
-
-	styleOk = lipgloss.NewStyle().
-		Foreground(colGreen).
-		Bold(true)
+	styleTopPath            lipgloss.Style
+	styleTopMeta            lipgloss.Style
+	styleDivider            lipgloss.Style
+	styleModal              lipgloss.Style
+	styleCursorBarActive    lipgloss.Style
+	styleCursorBarInactive  lipgloss.Style
+	styleCursorDescActive   lipgloss.Style
+	styleCursorDescInactive lipgloss.Style
+	styleCursorTagOnRow     lipgloss.Style
+	styleCursorSpaceOnRow   lipgloss.Style
+	styleCatNormal          lipgloss.Style
+	styleCatCount           lipgloss.Style
+	styleCatActiveBar       lipgloss.Style
+	styleCatActiveTagBar    lipgloss.Style
+	styleCatActiveText      lipgloss.Style
+	styleCatActiveTagText   lipgloss.Style
+	styleCatActiveCount     lipgloss.Style
+	styleDescNormal         lipgloss.Style
+	styleCmdDim             lipgloss.Style
+	styleCmdActive          lipgloss.Style
+	styleSelectMark         lipgloss.Style
+	styleTag                lipgloss.Style
+	styleFindMatch          lipgloss.Style
+	styleMatchHL            lipgloss.Style
+	styleMatchHLOnCur       lipgloss.Style
+	styleParamToken         lipgloss.Style
+	styleProjectBadge       lipgloss.Style
+	styleDim                lipgloss.Style
+	styleMuted              lipgloss.Style
+	styleLabel              lipgloss.Style
+	stylePromptActive       lipgloss.Style
+	stylePromptTag          lipgloss.Style
+	stylePromptFind         lipgloss.Style
+	styleCommandBox         lipgloss.Style
+	styleWhichKey           lipgloss.Style
+	styleWhichCand          lipgloss.Style
+	styleWhichSep           lipgloss.Style
+	styleWhichDesc          lipgloss.Style
+	styleWhichBg            lipgloss.Style
+	styleHelpKey            lipgloss.Style
+	styleHelpRun            lipgloss.Style
+	styleHelpDesc           lipgloss.Style
+	styleErr                lipgloss.Style
+	styleOk                 lipgloss.Style
 )
 
 func renderPill(text string, fg, bg lipgloss.Color, bold bool) string {
@@ -242,6 +92,10 @@ func (m Model) View() string {
 			body = m.renderDeleteView(w, bodyH)
 		case modeEditError:
 			body = m.renderEditErrorView(w, bodyH)
+		case modeHelp:
+			body = m.renderHelpView(w, bodyH)
+		case modeStats:
+			body = m.renderStatsView(w, bodyH)
 		}
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, statusBar)
 	}
@@ -289,7 +143,7 @@ func (m Model) renderHeaderBar(width int) string {
 		if m.findBackward {
 			prefix = "?"
 		}
-		right = lipgloss.NewStyle().Foreground(colPink).Italic(true).Render(prefix+truncateWidth(m.findQuery, 18)) +
+		right = lipgloss.NewStyle().Foreground(activeTheme.Pink).Italic(true).Render(prefix+truncateWidth(m.findQuery, 18)) +
 			styleMuted.Render("  ·  ") + styleTopMeta.Render(rightText)
 	}
 
@@ -324,12 +178,12 @@ func (m Model) renderTopInputBar(width int) string {
 		right = styleTopMeta.Render(fmt.Sprintf("%d tags  Esc:clear ", len(m.categories)))
 	case m.searching:
 		left = stylePromptActive.Render(" ❯ ") + m.searchInput.View()
-		right = styleTopMeta.Render(fmt.Sprintf("%d/%d ", len(m.filtered), len(m.allSnippets)))
+		right = styleTopMeta.Render(fmt.Sprintf("%d/%d  Enter:put  Esc:NOR ", len(m.filtered), len(m.allSnippets)))
 	case m.searchInput.Value() != "":
 		left = stylePromptActive.Render(" ❯ ") + styleDescNormal.Render(truncateWidth(m.searchInput.Value(), maxInt(10, width-28)))
 		right = styleTopMeta.Render(fmt.Sprintf("%d/%d  Esc:clear ", len(m.filtered), len(m.allSnippets)))
 	default:
-		left = styleMuted.Render(" ❯ press f to filter, / to find")
+		left = styleMuted.Render(" ❯ press f to filter (#tag supported), / to find, F1 for help")
 		right = styleTopMeta.Render(fmt.Sprintf("%d snippets ", len(m.filtered)))
 	}
 
@@ -455,9 +309,67 @@ func (m Model) renderCategoriesLines(colW, bodyH int) []string {
 	return lines
 }
 
+// renderHighlightedText renders text with baseSt, highlighting any case-insensitive
+// substring matches of tokens using hlSt.
+func renderHighlightedText(text string, tokens []string, baseSt, hlSt lipgloss.Style) string {
+	if len(tokens) == 0 || text == "" {
+		return baseSt.Render(text)
+	}
+	runes := []rune(text)
+	lowerRunes := []rune(strings.ToLower(text))
+	if len(lowerRunes) != len(runes) {
+		return baseSt.Render(text)
+	}
+	hl := make([]bool, len(runes))
+	for _, tok := range tokens {
+		tRunes := []rune(tok)
+		if len(tRunes) == 0 || len(tRunes) > len(lowerRunes) {
+			continue
+		}
+		for i := 0; i <= len(lowerRunes)-len(tRunes); i++ {
+			match := true
+			for j := range tRunes {
+				if lowerRunes[i+j] != tRunes[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				for j := range tRunes {
+					hl[i+j] = true
+				}
+			}
+		}
+	}
+
+	var out strings.Builder
+	var seg strings.Builder
+	curHL := false
+	flush := func() {
+		if seg.Len() == 0 {
+			return
+		}
+		if curHL {
+			out.WriteString(hlSt.Render(seg.String()))
+		} else {
+			out.WriteString(baseSt.Render(seg.String()))
+		}
+		seg.Reset()
+	}
+	for i, r := range runes {
+		if seg.Len() > 0 && hl[i] != curHL {
+			flush()
+		}
+		curHL = hl[i]
+		seg.WriteRune(r)
+	}
+	flush()
+	return out.String()
+}
+
 // singleLineCommandPreview collapses newlines to " ↵ " and truncates to maxW columns
-// while highlighting parsed <param> tokens in Catppuccin Yellow.
-func singleLineCommandPreview(cmd string, maxW int, active bool) string {
+// while highlighting parsed <param> tokens and active query match tokens in Catppuccin Yellow.
+func singleLineCommandPreview(cmd string, maxW int, active bool, hlTokens []string) string {
 	if maxW < 6 {
 		maxW = 6
 	}
@@ -468,7 +380,6 @@ func singleLineCommandPreview(cmd string, maxW int, active bool) string {
 
 	normalized := strings.ReplaceAll(cmd, "\r\n", "\n")
 	rawLines := strings.Split(normalized, "\n")
-	// Build a single-line string joining multiline scripts with " ↵ "
 	var flat strings.Builder
 	for i, rl := range rawLines {
 		if i > 0 {
@@ -478,19 +389,40 @@ func singleLineCommandPreview(cmd string, maxW int, active bool) string {
 	}
 	flatStr := flat.String()
 
-	// Find param ranges on flatStr and emit truncated highlighted runes up to maxW
 	ranges := dialog.ScanParamRanges(flatStr)
-	inParam := make([]bool, len(flatStr))
+	inHighlight := make([]bool, len(flatStr))
 	for _, r := range ranges {
-		for idx := r[0]; idx < r[1] && idx < len(inParam); idx++ {
-			inParam[idx] = true
+		for idx := r[0]; idx < r[1] && idx < len(inHighlight); idx++ {
+			inHighlight[idx] = true
+		}
+	}
+	if len(hlTokens) > 0 {
+		lowerFlat := strings.ToLower(flatStr)
+		if len(lowerFlat) == len(flatStr) {
+			for _, tok := range hlTokens {
+				if tok == "" {
+					continue
+				}
+				searchFrom := 0
+				for searchFrom < len(lowerFlat) {
+					idx := strings.Index(lowerFlat[searchFrom:], tok)
+					if idx < 0 {
+						break
+					}
+					start := searchFrom + idx
+					for k := start; k < start+len(tok) && k < len(inHighlight); k++ {
+						inHighlight[k] = true
+					}
+					searchFrom = start + len(tok)
+				}
+			}
 		}
 	}
 
 	truncated := runewidth.StringWidth(flatStr) > maxW
 	limitW := maxW
 	if truncated {
-		limitW = maxW - 1 // leave 1 col for "…"
+		limitW = maxW - 1
 	}
 
 	var out strings.Builder
@@ -518,7 +450,7 @@ func singleLineCommandPreview(cmd string, maxW int, active bool) string {
 		if usedW+rw > limitW {
 			break
 		}
-		isP := byteIdx < len(inParam) && inParam[byteIdx]
+		isP := byteIdx < len(inHighlight) && inHighlight[byteIdx]
 		if seg.Len() > 0 && isP != segIsParam {
 			flushSeg()
 		}
@@ -675,6 +607,10 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 	}
 
 	var listLines []string
+	hlTokens := ExtractHighlightTokens(m.searchInput.Value())
+	if len(hlTokens) == 0 && m.findQuery != "" && m.findPane == focusList {
+		hlTokens = ExtractHighlightTokens(m.findQuery)
+	}
 	if len(m.filtered) == 0 {
 		listLines = append(listLines,
 			"  "+styleDim.Render("No snippets in this view."),
@@ -759,11 +695,11 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 				leadChar := "▌"
 				if isSel {
 					leadChar = "▎"
-					barSt = lipgloss.NewStyle().Foreground(colGreen).Background(colSurface0).Bold(true)
+					barSt = lipgloss.NewStyle().Foreground(activeTheme.Green).Background(activeTheme.Surface0).Bold(true)
 				}
 				projStyled := styleCursorSpaceOnRow.Render(projChar)
 				if IsProjectSnippet(s) {
-					projStyled = lipgloss.NewStyle().Foreground(colPeach).Background(colSurface0).Bold(true).Render("*")
+					projStyled = lipgloss.NewStyle().Foreground(activeTheme.Peach).Background(activeTheme.Surface0).Bold(true).Render("*")
 				}
 				pad := contentW - 3 - descW - tagsW
 				if pad < 0 {
@@ -774,7 +710,7 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 				line1.WriteString(barSt.Render(leadChar))
 				line1.WriteString(projStyled)
 				line1.WriteString(styleCursorSpaceOnRow.Render(" "))
-				line1.WriteString(descSt.Render(descStr))
+				line1.WriteString(renderHighlightedText(descStr, hlTokens, descSt, styleMatchHLOnCur))
 				if pad > 0 {
 					line1.WriteString(styleCursorSpaceOnRow.Render(strings.Repeat(" ", pad)))
 				}
@@ -797,9 +733,11 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 				if IsProjectSnippet(s) {
 					projStyled = styleProjectBadge.Render("*")
 				}
-				descRendered := styleDescNormal.Render(descStr)
+				var descRendered string
 				if m.findQuery != "" && m.findPane == focusList && SnippetMatchesQuery(s, m.findQuery) {
 					descRendered = styleFindMatch.Render(descStr)
+				} else {
+					descRendered = renderHighlightedText(descStr, hlTokens, styleDescNormal, styleMatchHL)
 				}
 				pad := contentW - 3 - descW - tagsW
 				if pad < 1 {
@@ -828,7 +766,7 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 			if isSel {
 				cmdPrefix = " " + styleSelectMark.Render("▎") + "  "
 			}
-			cmdPreview := singleLineCommandPreview(s.Command, maxInt(8, contentW-3), isCur)
+			cmdPreview := singleLineCommandPreview(s.Command, maxInt(8, contentW-3), isCur, hlTokens)
 			listLines = append(listLines, cmdPrefix+cmdPreview)
 			usedLines++
 		}
@@ -891,7 +829,8 @@ func (m Model) renderWhichKeyBox(maxW int) string {
 			styleWhichCand.Render("Goto (g)"),
 			item("g", "top") + styleWhichBg.Render("     ") + item("a", "All snippets"),
 			item("p", "Project") + styleWhichBg.Render("  ") + item("r", "Recent"),
-			item("t", "Tags"),
+			item("t", "Tags") + styleWhichBg.Render("     ") + item("i", "Stats"),
+			item("?", "Help"),
 		}
 	} else if m.whichKey == whichKeySort {
 		lines = []string{
@@ -982,30 +921,77 @@ func (m Model) renderEditErrorView(width, height int) string {
 	return styleModal.Width(width - 2).Height(height - 2).Render(b.String())
 }
 
+func (m Model) renderHelpView(width, height int) string {
+	type helpRow struct {
+		key  string
+		act  string
+		desc string
+	}
+	rows := []helpRow{
+		{"Enter", "Insert", "Put command on prompt (works directly in Filter mode)"},
+		{"x / Ctrl+X", "Execute", "Run command in parent shell & record history"},
+		{"y / Ctrl+Y", "Copy", "Copy command to clipboard"},
+		{"f / #tag", "Filter", "Filter by description, tag, command (#tag limits tag)"},
+		{"/  ?  n  N", "Find", "Jump forward/backward without hiding rows"},
+		{"h / l", "Pane / Edit", "Switch left/main pane; l in main edits snippet in Vim"},
+		{"a / e / d", "New/File/Del", "a: new TOML in Vim · e: full file in Vim · d: delete"},
+		{"Space / v", "Multi-select", "Select multiple snippets for batch insert/run/copy/del"},
+		{"Ctrl+P", "Detail", "Toggle bottom detail strip (auto-opens for long cmds)"},
+		{"J / K", "Scroll", "Scroll bottom detail strip down / up"},
+		{"g / s", "Goto / Sort", "Open Which-key Goto or Sort menu"},
+		{"g i / F2", "Stats", "Open usage & library statistics dashboard"},
+		{"t / p", "Trust / Prev", "t: trust .pet.toml · p: re-run last executed command"},
+		{"Esc / q", "Back / Quit", "FLT -> NOR -> clear filter -> clear find -> quit"},
+	}
+
+	var b strings.Builder
+	b.WriteString(styleLabel.Render("Keybindings Help") + "  " + styleDim.Render("(Press Esc / q / F1 to close)") + "\n\n")
+	maxRows := height - 8
+	if maxRows < 4 {
+		maxRows = 4
+	}
+	for i, r := range rows {
+		if i >= maxRows {
+			break
+		}
+		kCol := styleHelpKey.Render(runewidth.FillRight(r.key, 12))
+		aCol := styleHelpRun.Render(runewidth.FillRight(r.act, 14))
+		dMax := maxInt(12, width-36)
+		dCol := styleHelpDesc.Render(truncateWidth(r.desc, dMax))
+		b.WriteString("  " + kCol + "  " + aCol + "  " + dCol + "\n")
+	}
+	b.WriteString("\n" + styleDim.Render("Tip: Run `p <query>` to open filtered directly, or `p save` to save your last shell command."))
+	return styleModal.Width(width - 2).Height(height - 2).Render(strings.TrimRight(b.String(), "\n"))
+}
+
 func (m Model) renderStatusBar(width int) string {
 	var modePill string
 	switch {
 	case m.mode == modeParams:
-		modePill = renderPill("PRM", colBase, colTeal, true)
+		modePill = renderPill("PRM", activeTheme.Base, activeTheme.Teal, true)
 	case m.mode == modeConfirmDelete:
-		modePill = renderPill("DEL", colBase, colRed, true)
+		modePill = renderPill("DEL", activeTheme.Base, activeTheme.Red, true)
 	case m.mode == modeEditError:
-		modePill = renderPill("ERR", colBase, colRed, true)
+		modePill = renderPill("ERR", activeTheme.Base, activeTheme.Red, true)
+	case m.mode == modeHelp:
+		modePill = renderPill("HLP", activeTheme.Base, activeTheme.Blue, true)
+	case m.mode == modeStats:
+		modePill = renderPill("STS", activeTheme.Base, activeTheme.Pink, true)
 	case m.finding:
-		modePill = renderPill("FND", colBase, colYellow, true)
+		modePill = renderPill("FND", activeTheme.Base, activeTheme.Yellow, true)
 	case m.searching || m.catSearching:
-		modePill = renderPill("FLT", colBase, colTeal, true)
+		modePill = renderPill("FLT", activeTheme.Base, activeTheme.Teal, true)
 	case len(m.selected) > 0:
-		modePill = renderPill(fmt.Sprintf("SEL %d", len(m.selected)), colBase, colGreen, true)
+		modePill = renderPill(fmt.Sprintf("SEL %d", len(m.selected)), activeTheme.Base, activeTheme.Green, true)
 	default:
-		modePill = renderPill("NOR", colBase, colBlue, true)
+		modePill = renderPill("NOR", activeTheme.Base, activeTheme.Blue, true)
 	}
 
 	posStr := "0/0"
 	if len(m.filtered) > 0 {
 		posStr = fmt.Sprintf("%d/%d", m.cursor+1, len(m.filtered))
 	}
-	rightPill := renderPill(posStr, colBase, colBlue, true)
+	rightPill := renderPill(posStr, activeTheme.Base, activeTheme.Blue, true)
 
 	var midInfo string
 	if m.statusMsg != "" {
@@ -1019,10 +1005,10 @@ func (m Model) renderStatusBar(width int) string {
 		if len(m.filtered) > 0 && m.filtered[m.cursor].Filename != "" {
 			fname = filepath.Base(m.filtered[m.cursor].Filename)
 		}
-		midInfo = renderPill(fname, colSubtext0, colSurface0, false)
+		midInfo = renderPill(fname, activeTheme.Subtext0, activeTheme.Surface0, false)
 	}
 
-	hints := styleDim.Render("Enter:put · x:run · l:edit · a:new · d:del · Ctrl+P:detail")
+	hints := styleDim.Render("Enter:put · x:run · l:edit · a:new · d:del · F1:help")
 	left := " " + modePill + " " + midInfo
 	right := rightPill + " "
 
