@@ -277,10 +277,11 @@ func TestStats_TextJSONAndYAML(t *testing.T) {
 	var textBuf bytes.Buffer
 	require.NoError(t, _stats(&textBuf, 10, true))
 	textOut := textBuf.String()
-	assert.Contains(t, textOut, "pet-yazi Statistics Dashboard")
+	assert.Contains(t, textOut, "Library Statistics")
+	assert.Contains(t, textOut, "SNIPPETS")
 	assert.Contains(t, textOut, "pio run")
 	assert.Contains(t, textOut, "unused cmd")
-	assert.Contains(t, textOut, "Tag Distribution")
+	assert.Contains(t, textOut, "TAG DISTRIBUTION")
 
 	// 2. JSON mode
 	resetFlags()

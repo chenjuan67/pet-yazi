@@ -65,40 +65,64 @@ func renderStatsText(out io.Writer, rep snippet.StatsReport, topN int, showAllUn
 		now = time.Now().UTC()
 	}
 
-	titleSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Teal)
-	sectionSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Blue)
+	titleSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Text)
+	secSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Overlay1)
 	dimSt := lipgloss.NewStyle().Foreground(theme.Overlay2)
 	textSt := lipgloss.NewStyle().Foreground(theme.Text)
+	numSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Text)
 	tagSt := lipgloss.NewStyle().Italic(true).Foreground(theme.Pink)
-	okSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Green)
 	warnSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Yellow)
 	errSt := lipgloss.NewStyle().Bold(true).Foreground(theme.Red)
-	ruleSt := lipgloss.NewStyle().Foreground(theme.Surface2)
+	ruleSt := lipgloss.NewStyle().Foreground(theme.Surface1)
 
 	activePct := 0
 	if rep.TotalSnippets > 0 {
 		activePct = rep.UsedSnippets * 100 / rep.TotalSnippets
 	}
 
-	fmt.Fprintln(out, titleSt.Render("pet-yazi Statistics Dashboard"))
-	fmt.Fprintln(out, ruleSt.Render(strings.Repeat("─", 68)))
+	hygieneVal := "Clean"
+	hygieneColor := theme.Green
+	if rep.UnusedSnippets > 0 {
+		hygieneVal = fmt.Sprintf("%d unused", rep.UnusedSnippets)
+		hygieneColor = theme.Yellow
+	} else if rep.DuplicateCmds > 0 {
+		hygieneVal = fmt.Sprintf("%d dup", rep.DuplicateCmds)
+		hygieneColor = theme.Red
+	}
 
-	fmt.Fprintf(out, "  %s %s (%s global, %s project)   %s %s   %s %s (%d%%)\n",
-		dimSt.Render("Snippets:"), titleSt.Render(fmt.Sprintf("%d", rep.TotalSnippets)),
-		sectionSt.Render(fmt.Sprintf("%d", rep.GlobalSnippets)),
-		tagSt.Render(fmt.Sprintf("%d", rep.ProjectSnippets)),
-		dimSt.Render("Total Uses:"), okSt.Render(fmt.Sprintf("%d", rep.TotalUses)),
-		dimSt.Render("Active:"), sectionSt.Render(fmt.Sprintf("%d/%d", rep.UsedSnippets, rep.TotalSnippets)), activePct,
-	)
-	fmt.Fprintf(out, "  %s %s   %s %s   %s %s   %s %s\n\n",
-		dimSt.Render("Unique Tags:"), tagSt.Render(fmt.Sprintf("%d", rep.UniqueTags)),
-		dimSt.Render("Parameterized:"), warnSt.Render(fmt.Sprintf("%d", rep.ParamCount)),
-		dimSt.Render("Source Files:"), titleSt.Render(fmt.Sprintf("%d", len(rep.SourceFiles))),
-		dimSt.Render("Never Used:"), warnSt.Render(fmt.Sprintf("%d", rep.UnusedSnippets)),
-	)
+	const totalW = 86
+	const cardW = 20 // 4*20 + 3*2 = 86
+
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "  "+titleSt.Render("pet-yazi")+"  "+dimSt.Render("Library Statistics"))
+	fmt.Fprintln(out, "  "+ruleSt.Render(strings.Repeat("─", totalW)))
+
+	c1 := tui.RenderKPICard(cardW, "SNIPPETS",
+		fmt.Sprintf("%d", rep.TotalSnippets),
+		fmt.Sprintf("%dg · %d proj", rep.GlobalSnippets, rep.ProjectSnippets),
+		theme.Text, theme)
+	c2 := tui.RenderKPICard(cardW, "TOTAL USES",
+		fmt.Sprintf("%d", rep.TotalUses),
+		fmt.Sprintf("%d tags · %d prm", rep.UniqueTags, rep.ParamCount),
+		theme.Blue, theme)
+	pctStyled := lipgloss.NewStyle().Bold(true).Foreground(theme.Teal).Render(fmt.Sprintf("%d%%", activePct))
+	c3 := tui.RenderKPICardRawValue(cardW, "ACTIVE RATE",
+		pctStyled+" "+tui.RenderProgressBar(rep.UsedSnippets, rep.TotalSnippets, 9, theme.Teal, theme.Surface1),
+		fmt.Sprintf("%d / %d used", rep.UsedSnippets, rep.TotalSnippets),
+		theme)
+	c4 := tui.RenderKPICard(cardW, "HYGIENE",
+		hygieneVal,
+		fmt.Sprintf("%d dup · %d untag", rep.DuplicateCmds, rep.UntaggedCount),
+		hygieneColor, theme)
+
+	kpiRow := lipgloss.JoinHorizontal(lipgloss.Top, c1, "  ", c2, "  ", c3, "  ", c4)
+	for _, line := range strings.Split(kpiRow, "\n") {
+		fmt.Fprintln(out, "  "+line)
+	}
+	fmt.Fprintln(out)
 
 	// Top Used Snippets
-	fmt.Fprintln(out, sectionSt.Render(fmt.Sprintf("Top Used Snippets (top %d)", topN)))
+	fmt.Fprintln(out, "  "+secSt.Render(fmt.Sprintf("TOP USED (top %d)", topN)))
 	if len(rep.TopUsed) == 0 {
 		fmt.Fprintln(out, "  "+dimSt.Render("No usage recorded yet."))
 	} else {
@@ -109,14 +133,14 @@ func renderStatsText(out io.Writer, rep snippet.StatsReport, topN int, showAllUn
 		maxCount := rep.TopUsed[0].Count
 		for i := 0; i < limit; i++ {
 			u := rep.TopUsed[i]
-			desc := runewidth.FillRight(truncateTextWidth(u.Snippet.Description, 28), 28)
-			bar := tui.RenderProgressBar(u.Count, maxCount, 18, theme.Blue, theme.Surface1)
+			desc := runewidth.FillRight(truncateTextWidth(u.Snippet.Description, 32), 32)
+			bar := tui.RenderProgressBar(u.Count, maxCount, 20, theme.Blue, theme.Surface1)
 			ago := runewidth.FillLeft(snippet.FormatRelativeTime(u.LastUsed, now), 8)
-			fmt.Fprintf(out, "  %s %s  %s %s %s\n",
+			fmt.Fprintf(out, "  %s %s  %s  %s  %s\n",
 				dimSt.Render(fmt.Sprintf("%2d.", i+1)),
 				textSt.Render(desc),
 				bar,
-				okSt.Render(fmt.Sprintf("%4dx", u.Count)),
+				numSt.Render(fmt.Sprintf("%4dx", u.Count)),
 				dimSt.Render(ago),
 			)
 		}
@@ -124,7 +148,7 @@ func renderStatsText(out io.Writer, rep snippet.StatsReport, topN int, showAllUn
 	fmt.Fprintln(out)
 
 	// Tag Distribution
-	fmt.Fprintln(out, sectionSt.Render(fmt.Sprintf("Tag Distribution (top %d)", topN)))
+	fmt.Fprintln(out, "  "+secSt.Render(fmt.Sprintf("TAG DISTRIBUTION (top %d)", topN)))
 	if len(rep.TagStats) == 0 {
 		fmt.Fprintln(out, "  "+dimSt.Render("No tags defined yet."))
 	} else {
@@ -139,70 +163,67 @@ func renderStatsText(out io.Writer, rep snippet.StatsReport, topN int, showAllUn
 			if rep.TotalSnippets > 0 {
 				pct = ts.Count * 100 / rep.TotalSnippets
 			}
-			name := runewidth.FillRight(truncateTextWidth(ts.Name, 20), 20)
-			bar := tui.RenderProgressBar(ts.Count, maxTag, 18, theme.Pink, theme.Surface1)
-			fmt.Fprintf(out, "  %s  %s  %s %s\n",
+			name := runewidth.FillRight(truncateTextWidth(ts.Name, 22), 22)
+			bar := tui.RenderProgressBar(ts.Count, maxTag, 20, theme.Pink, theme.Surface1)
+			fmt.Fprintf(out, "  %s  %s  %s  %s\n",
 				tagSt.Render(name),
 				bar,
-				textSt.Render(fmt.Sprintf("%3d", ts.Count)),
+				numSt.Render(fmt.Sprintf("%3d", ts.Count)),
 				dimSt.Render(fmt.Sprintf("(%2d%% · %d uses)", pct, ts.TotalUses)),
 			)
 		}
 	}
-	fmt.Fprintln(out)
 
-	// Library Hygiene
-	fmt.Fprintln(out, sectionSt.Render("Library Hygiene"))
-	fmt.Fprintf(out, "  %s %s   %s %s   %s %s   %s %s\n",
-		dimSt.Render("Never used:"), warnSt.Render(fmt.Sprintf("%d", rep.UnusedSnippets)),
-		dimSt.Render("Untagged:"), warnSt.Render(fmt.Sprintf("%d", rep.UntaggedCount)),
-		dimSt.Render("Duplicate cmds:"), warnSt.Render(fmt.Sprintf("%d", rep.DuplicateCmds)),
-		dimSt.Render("Stale (>30d):"), warnSt.Render(fmt.Sprintf("%d", rep.StaleUsedSnippets)),
-	)
-	for i, dup := range rep.DuplicateGroups {
-		if i >= 3 {
-			fmt.Fprintf(out, "  %s\n", dimSt.Render(fmt.Sprintf("... and %d more duplicate command groups", len(rep.DuplicateGroups)-i)))
-			break
+	if len(rep.DuplicateGroups) > 0 {
+		fmt.Fprintln(out)
+		fmt.Fprintln(out, "  "+secSt.Render("DUPLICATE COMMANDS"))
+		for i, dup := range rep.DuplicateGroups {
+			if i >= 5 {
+				fmt.Fprintf(out, "  %s\n", dimSt.Render(fmt.Sprintf("... and %d more duplicate groups", len(rep.DuplicateGroups)-i)))
+				break
+			}
+			fmt.Fprintf(out, "  %s %s  %s\n",
+				errSt.Render("·"),
+				textSt.Render(strings.Join(dup.Descriptions, " = ")),
+				dimSt.Render("("+truncateTextWidth(strings.Join(strings.Fields(dup.Command), " "), 38)+")"),
+			)
 		}
-		fmt.Fprintf(out, "  %s %s  %s\n",
-			errSt.Render("dup:"),
-			textSt.Render(strings.Join(dup.Descriptions, " = ")),
-			dimSt.Render("("+truncateTextWidth(strings.Join(strings.Fields(dup.Command), " "), 36)+")"),
-		)
 	}
 
 	if len(rep.UnusedList) > 0 {
 		fmt.Fprintln(out)
 		limit := topN
-		header := fmt.Sprintf("Never-Used Snippets (showing up to %d of %d; pass --unused for all)", limit, len(rep.UnusedList))
+		header := fmt.Sprintf("NEVER USED (%d shown of %d · pass --unused for all)", limit, len(rep.UnusedList))
 		if showAllUnused || len(rep.UnusedList) <= topN {
 			limit = len(rep.UnusedList)
-			header = fmt.Sprintf("Never-Used Snippets (%d)", len(rep.UnusedList))
+			header = fmt.Sprintf("NEVER USED (%d)", len(rep.UnusedList))
 		}
-		fmt.Fprintln(out, sectionSt.Render(header))
+		fmt.Fprintln(out, "  "+secSt.Render(header))
 		for i := 0; i < limit; i++ {
 			s := rep.UnusedList[i]
-			desc := runewidth.FillRight(truncateTextWidth(s.Description, 26), 26)
-			cmdLine := truncateTextWidth(strings.Join(strings.Fields(s.Command), " "), 36)
-			fmt.Fprintf(out, "  • %s  %s\n", textSt.Render(desc), dimSt.Render(cmdLine))
+			desc := runewidth.FillRight(truncateTextWidth(s.Description, 28), 28)
+			cmdLine := truncateTextWidth(strings.Join(strings.Fields(s.Command), " "), 44)
+			fmt.Fprintf(out, "  %s %s  %s\n", warnSt.Render("·"), textSt.Render(desc), dimSt.Render(cmdLine))
 		}
 	}
 
 	if len(rep.SourceFiles) > 0 {
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, sectionSt.Render("Source Files"))
+		fmt.Fprintln(out, "  "+secSt.Render("SOURCES"))
 		for _, sf := range rep.SourceFiles {
 			badge := ""
 			if sf.IsProject {
 				badge = " " + warnSt.Render("[project]")
 			}
-			fmt.Fprintf(out, "  • %s  %s%s\n",
+			fmt.Fprintf(out, "  %s %s  %s%s\n",
+				dimSt.Render("·"),
 				textSt.Render(filepath.Base(sf.Filename)),
-				dimSt.Render(fmt.Sprintf("%d snippets (%s)", sf.Count, sf.Filename)),
+				dimSt.Render(fmt.Sprintf("%d snippets  %s", sf.Count, sf.Filename)),
 				badge,
 			)
 		}
 	}
+	fmt.Fprintln(out)
 }
 
 func truncateTextWidth(s string, maxW int) string {

@@ -136,11 +136,11 @@ func ApplyTheme(p ThemePalette) {
 		Foreground(p.Overlay2)
 
 	styleDivider = lipgloss.NewStyle().
-		Foreground(p.Surface2)
+		Foreground(p.Surface1)
 
 	styleModal = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(p.Blue).
+		BorderForeground(p.Surface2).
 		Padding(1, 2)
 
 	styleCursorBarActive = lipgloss.NewStyle().
@@ -269,7 +269,7 @@ func ApplyTheme(p ThemePalette) {
 
 	styleWhichKey = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(p.Blue).
+		BorderForeground(p.Surface2).
 		Background(p.Surface0).
 		Padding(0, 1)
 

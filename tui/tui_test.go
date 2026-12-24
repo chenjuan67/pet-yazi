@@ -1068,9 +1068,10 @@ func TestModel_StatsDashboardTabsJumpAndBounds(t *testing.T) {
 	assert.Equal(t, statsTabOverview, m.statsTab)
 	view := m.View()
 	assert.Contains(t, view, "STS")
-	assert.Contains(t, view, "Top Used Snippets")
-	assert.Contains(t, view, "Tag Distribution")
-	assert.Contains(t, view, "Library Hygiene")
+	assert.Contains(t, view, "SNIPPETS")
+	assert.Contains(t, view, "TOP USED")
+	assert.Contains(t, view, "TAGS")
+	assert.Contains(t, view, "HYGIENE")
 
 	// Verify strict width/height bounds across all 4 tabs and common terminal sizes
 	for _, sz := range [][2]int{{80, 24}, {100, 28}, {120, 30}} {
@@ -1126,4 +1127,23 @@ func TestModel_StatsDashboardTabsJumpAndBounds(t *testing.T) {
 	assert.Equal(t, modeBrowse, m2.mode)
 	assert.Equal(t, CategoryAll, m2.activeCategory().Kind)
 	assert.Equal(t, "dusty unused cmd", m2.filtered[m2.cursor].Description)
+}
+
+func TestShellSyntaxClassify(t *testing.T) {
+	cmd := `sudo docker logs --tail=50 "<container>" | grep -i "err"`
+	kinds := classifyShellBytes(cmd, nil)
+	require.Equal(t, len(cmd), len(kinds))
+
+	// sudo and docker are commands
+	assert.Equal(t, tokCommand, kinds[0])
+	assert.Equal(t, tokCommand, kinds[strings.Index(cmd, "docker")])
+	// --tail is flag
+	assert.Equal(t, tokFlag, kinds[strings.Index(cmd, "--tail")])
+	// <container> is param (overrides string)
+	assert.Equal(t, tokParam, kinds[strings.Index(cmd, "<container>")])
+	// | is operator, grep is command, -i is flag, "err" is string
+	assert.Equal(t, tokOperator, kinds[strings.Index(cmd, "|")])
+	assert.Equal(t, tokCommand, kinds[strings.Index(cmd, "grep")])
+	assert.Equal(t, tokFlag, kinds[strings.Index(cmd, "-i")])
+	assert.Equal(t, tokString, kinds[strings.Index(cmd, `"err"`)])
 }

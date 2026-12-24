@@ -106,10 +106,9 @@ func (m Model) View() string {
 	topRule := styleDivider.Render(strings.Repeat("─", leftW) + "┬" + strings.Repeat("─", mainW))
 	bodyH := m.bodyHeight()
 	body := m.renderTwoColumns(leftW, mainW, bodyH)
-	botRule := styleDivider.Render(strings.Repeat("─", leftW) + "┴" + strings.Repeat("─", mainW))
 	statusBar := m.renderStatusBar(w)
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, inputBar, topRule, body, botRule, statusBar)
+	return lipgloss.JoinVertical(lipgloss.Left, header, inputBar, topRule, body, statusBar)
 }
 
 func computeTwoColumnWidths(width int) (leftW, mainW int) {
@@ -264,6 +263,14 @@ func (m Model) renderCategoriesLines(colW, bodyH int) []string {
 		}
 
 		lbl := c.Label()
+		switch c.Kind {
+		case CategoryAll:
+			lbl = "◈ " + lbl
+		case CategoryRecent:
+			lbl = "◷ " + lbl
+		case CategoryProject:
+			lbl = "◆ " + lbl
+		}
 		cnt := fmt.Sprintf("%d", c.Count)
 		// Reserve 2 cols for left indicator ("▌ " or "  ")
 		maxLbl := contentW - 2 - len(cnt) - 1
@@ -368,16 +375,8 @@ func renderHighlightedText(text string, tokens []string, baseSt, hlSt lipgloss.S
 }
 
 // singleLineCommandPreview collapses newlines to " ↵ " and truncates to maxW columns
-// while highlighting parsed <param> tokens and active query match tokens in Catppuccin Yellow.
+// with lightweight shell syntax highlighting plus <param> and query match highlights.
 func singleLineCommandPreview(cmd string, maxW int, active bool, hlTokens []string) string {
-	if maxW < 6 {
-		maxW = 6
-	}
-	baseSt := styleCmdDim
-	if active {
-		baseSt = styleCmdActive
-	}
-
 	normalized := strings.ReplaceAll(cmd, "\r\n", "\n")
 	rawLines := strings.Split(normalized, "\n")
 	var flat strings.Builder
@@ -387,82 +386,7 @@ func singleLineCommandPreview(cmd string, maxW int, active bool, hlTokens []stri
 		}
 		flat.WriteString(strings.TrimSpace(rl))
 	}
-	flatStr := flat.String()
-
-	ranges := dialog.ScanParamRanges(flatStr)
-	inHighlight := make([]bool, len(flatStr))
-	for _, r := range ranges {
-		for idx := r[0]; idx < r[1] && idx < len(inHighlight); idx++ {
-			inHighlight[idx] = true
-		}
-	}
-	if len(hlTokens) > 0 {
-		lowerFlat := strings.ToLower(flatStr)
-		if len(lowerFlat) == len(flatStr) {
-			for _, tok := range hlTokens {
-				if tok == "" {
-					continue
-				}
-				searchFrom := 0
-				for searchFrom < len(lowerFlat) {
-					idx := strings.Index(lowerFlat[searchFrom:], tok)
-					if idx < 0 {
-						break
-					}
-					start := searchFrom + idx
-					for k := start; k < start+len(tok) && k < len(inHighlight); k++ {
-						inHighlight[k] = true
-					}
-					searchFrom = start + len(tok)
-				}
-			}
-		}
-	}
-
-	truncated := runewidth.StringWidth(flatStr) > maxW
-	limitW := maxW
-	if truncated {
-		limitW = maxW - 1
-	}
-
-	var out strings.Builder
-	var seg strings.Builder
-	segIsParam := false
-	usedW := 0
-
-	flushSeg := func() {
-		if seg.Len() == 0 {
-			return
-		}
-		if segIsParam {
-			out.WriteString(styleParamToken.Render(seg.String()))
-		} else {
-			out.WriteString(baseSt.Render(seg.String()))
-		}
-		seg.Reset()
-	}
-
-	for byteIdx, r := range flatStr {
-		rw := runewidth.RuneWidth(r)
-		if rw == 0 {
-			rw = 1
-		}
-		if usedW+rw > limitW {
-			break
-		}
-		isP := byteIdx < len(inHighlight) && inHighlight[byteIdx]
-		if seg.Len() > 0 && isP != segIsParam {
-			flushSeg()
-		}
-		segIsParam = isP
-		seg.WriteRune(r)
-		usedW += rw
-	}
-	flushSeg()
-	if truncated {
-		out.WriteString(styleMuted.Render("…"))
-	}
-	return out.String()
+	return renderShellSingleLine(flat.String(), maxW, active, hlTokens)
 }
 
 func (m Model) needsAutoDetail(s snippet.SnippetInfo, mainW int) bool {
@@ -844,7 +768,11 @@ func (m Model) renderWhichKeyBox(maxW int) string {
 }
 
 func (m Model) renderParamsView(width, height int) string {
-	innerW := maxInt(24, width-8)
+	cardW := minInt(width-4, 84)
+	if cardW < 40 {
+		cardW = maxInt(28, width-2)
+	}
+	innerW := maxInt(24, cardW-6)
 	var b strings.Builder
 
 	actLabel := "Insert to Prompt"
@@ -858,7 +786,7 @@ func (m Model) renderParamsView(width, height int) string {
 	if len(m.paramTargets) > 1 {
 		titleDesc = fmt.Sprintf("%d selected snippets", len(m.paramTargets))
 	}
-	b.WriteString(styleLabel.Render(fmt.Sprintf("Parameters (%s) — %s", actLabel, titleDesc)) + "\n\n")
+	b.WriteString(styleLabel.Render(fmt.Sprintf("Parameters (%s) — %s", actLabel, truncateWidth(titleDesc, maxInt(12, innerW-26)))) + "\n\n")
 
 	preview := m.previewParamCommand()
 	b.WriteString(styleDim.Render("Live Command Preview") + "\n")
@@ -883,26 +811,40 @@ func (m Model) renderParamsView(width, height int) string {
 		}
 		b.WriteString("  " + f.input.View() + "\n\n")
 	}
+	b.WriteString(styleMuted.Render("Tab: next · ↑/↓: candidate · Enter: confirm · Esc: cancel"))
 
-	return styleModal.Width(width - 2).Height(height - 2).Render(b.String())
+	card := styleModal.Width(cardW - 2).MaxWidth(width).MaxHeight(height).Render(b.String())
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, card)
 }
 
 func (m Model) renderDeleteView(width, height int) string {
+	cardW := minInt(width-6, 62)
+	if cardW < 36 {
+		cardW = maxInt(28, width-2)
+	}
+	innerW := maxInt(20, cardW-6)
 	var b strings.Builder
 	b.WriteString(styleErr.Render(fmt.Sprintf("Confirm Delete (%d snippet(s))", len(m.deleteTargets))) + "\n\n")
 	for i, s := range m.deleteTargets {
 		if i >= 6 {
-			b.WriteString(styleDim.Render(fmt.Sprintf("  ... and %d more\n", len(m.deleteTargets)-i)))
+			b.WriteString(styleDim.Render(fmt.Sprintf("  … and %d more\n", len(m.deleteTargets)-i)))
 			break
 		}
-		b.WriteString(fmt.Sprintf("  • %s  %s\n", styleDescNormal.Render(s.Description), styleDim.Render("("+filepath.Base(s.Filename)+")")))
+		fname := "(" + filepath.Base(s.Filename) + ")"
+		descMax := maxInt(10, innerW-len(fname)-6)
+		b.WriteString(fmt.Sprintf("  · %s  %s\n", styleDescNormal.Render(truncateWidth(s.Description, descMax)), styleDim.Render(fname)))
 	}
 	b.WriteString("\n" + styleDim.Render("Press [y/Enter] to delete, or [n/Esc] to cancel."))
-	return styleModal.Width(width - 2).Height(height - 2).Render(b.String())
+	card := styleModal.Width(cardW - 2).MaxWidth(width).MaxHeight(height).Render(b.String())
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, card)
 }
 
 func (m Model) renderEditErrorView(width, height int) string {
-	innerW := maxInt(24, width-8)
+	cardW := minInt(width-4, 78)
+	if cardW < 38 {
+		cardW = maxInt(28, width-2)
+	}
+	innerW := maxInt(22, cardW-6)
 	var b strings.Builder
 	title := "Invalid Edited TOML"
 	if m.editRetry != nil && m.editRetry.isNew {
@@ -911,14 +853,15 @@ func (m Model) renderEditErrorView(width, height int) string {
 	b.WriteString(styleErr.Render(title) + "\n\n")
 	if m.editRetry != nil {
 		if !m.editRetry.isNew && m.editRetry.orig.Description != "" {
-			b.WriteString(styleDim.Render("Snippet: ") + styleLabel.Render(m.editRetry.orig.Description) + "\n")
+			b.WriteString(styleDim.Render("Snippet: ") + styleLabel.Render(truncateWidth(m.editRetry.orig.Description, maxInt(10, innerW-10))) + "\n")
 		}
-		b.WriteString(styleDim.Render("Temp file: ") + styleDim.Render(m.editRetry.tmpPath) + "\n\n")
+		b.WriteString(styleDim.Render("Temp file: ") + styleDim.Render(truncateWidth(m.editRetry.tmpPath, maxInt(10, innerW-12))) + "\n\n")
 		b.WriteString(styleErr.Render(hardWrapPlain(m.editRetry.errMsg, innerW)) + "\n\n")
 	}
 	b.WriteString(styleDescNormal.Render("Original snippet file was NOT modified.") + "\n")
 	b.WriteString(styleDim.Render("Press [e/Enter] to reopen in editor and fix, or [Esc/q] to discard."))
-	return styleModal.Width(width - 2).Height(height - 2).Render(b.String())
+	card := styleModal.Width(cardW - 2).MaxWidth(width).MaxHeight(height).Render(b.String())
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, card)
 }
 
 func (m Model) renderHelpView(width, height int) string {
@@ -928,40 +871,83 @@ func (m Model) renderHelpView(width, height int) string {
 		desc string
 	}
 	rows := []helpRow{
-		{"Enter", "Insert", "Put command on prompt (works directly in Filter mode)"},
-		{"x / Ctrl+X", "Execute", "Run command in parent shell & record history"},
-		{"y / Ctrl+Y", "Copy", "Copy command to clipboard"},
-		{"f / #tag", "Filter", "Filter by description, tag, command (#tag limits tag)"},
+		{"Enter", "Insert", "Put command on prompt (works in Filter mode)"},
+		{"x / Ctrl+X", "Execute", "Run in parent shell & record history"},
+		{"y / Ctrl+Y", "Copy", "Copy expanded command to clipboard"},
+		{"f / #tag", "Filter", "Search desc, tag, cmd (#tag limits tag)"},
 		{"/  ?  n  N", "Find", "Jump forward/backward without hiding rows"},
-		{"h / l", "Pane / Edit", "Switch left/main pane; l in main edits snippet in Vim"},
-		{"a / e / d", "New/File/Del", "a: new TOML in Vim · e: full file in Vim · d: delete"},
-		{"Space / v", "Multi-select", "Select multiple snippets for batch insert/run/copy/del"},
-		{"Ctrl+P", "Detail", "Toggle bottom detail strip (auto-opens for long cmds)"},
+		{"h / l", "Pane / Edit", "Switch pane; l in main edits snippet in Vim"},
+		{"a / e / d", "New/File/Del", "a: new in Vim · e: full file · d: delete"},
+		{"Space / v", "Multi-select", "Batch insert, execute, copy, or delete"},
+		{"Ctrl+P", "Detail", "Toggle bottom detail strip"},
 		{"J / K", "Scroll", "Scroll bottom detail strip down / up"},
 		{"g / s", "Goto / Sort", "Open Which-key Goto or Sort menu"},
 		{"g i / F2", "Stats", "Open usage & library statistics dashboard"},
-		{"t / p", "Trust / Prev", "t: trust .pet.toml · p: re-run last executed command"},
+		{"t / p", "Trust / Prev", "t: trust .pet.toml · p: re-run last command"},
 		{"Esc / q", "Back / Quit", "FLT -> NOR -> clear filter -> clear find -> quit"},
 	}
 
-	var b strings.Builder
-	b.WriteString(styleLabel.Render("Keybindings Help") + "  " + styleDim.Render("(Press Esc / q / F1 to close)") + "\n\n")
-	maxRows := height - 8
-	if maxRows < 4 {
-		maxRows = 4
-	}
-	for i, r := range rows {
-		if i >= maxRows {
-			break
+	const marginX = 2
+	innerW := maxInt(36, width-marginX*2)
+	padL := strings.Repeat(" ", marginX)
+
+	titlePlain := "Keybindings Help"
+	titleLine := padL + lipgloss.NewStyle().Foreground(activeTheme.Text).Bold(true).Render(titlePlain) +
+		"   " + styleDim.Render("Esc / q / F1 to close")
+	tw := runewidth.StringWidth(titlePlain)
+	ruleLine := padL + lipgloss.NewStyle().Foreground(activeTheme.Blue).Render(strings.Repeat("━", tw)) +
+		lipgloss.NewStyle().Foreground(activeTheme.Surface1).Render(strings.Repeat("─", maxInt(0, innerW-tw)))
+
+	contentH := maxInt(4, height-4)
+	var bodyLines []string
+
+	if innerW >= 96 {
+		// Two-column crisp cheat sheet on wide terminals
+		const colGap = 4
+		colW := (innerW - colGap) / 2
+		half := (len(rows) + 1) / 2
+		spacer := strings.Repeat(" ", colGap)
+		renderItem := func(r helpRow, w int) string {
+			kCol := styleHelpKey.Render(runewidth.FillRight(r.key, 11))
+			aCol := styleHelpRun.Render(runewidth.FillRight(r.act, 12))
+			dMax := maxInt(10, w-26)
+			dCol := styleHelpDesc.Render(truncateWidth(r.desc, dMax))
+			return kCol + " " + aCol + " " + dCol
 		}
-		kCol := styleHelpKey.Render(runewidth.FillRight(r.key, 12))
-		aCol := styleHelpRun.Render(runewidth.FillRight(r.act, 14))
-		dMax := maxInt(12, width-36)
-		dCol := styleHelpDesc.Render(truncateWidth(r.desc, dMax))
-		b.WriteString("  " + kCol + "  " + aCol + "  " + dCol + "\n")
+		for i := 0; i < half && len(bodyLines) < contentH; i++ {
+			left := renderItem(rows[i], colW)
+			right := ""
+			if i+half < len(rows) {
+				right = renderItem(rows[i+half], colW)
+			}
+			bodyLines = append(bodyLines, padOrTrimLine(left, colW)+spacer+lipgloss.NewStyle().MaxWidth(colW).Render(right))
+		}
+	} else {
+		for i, r := range rows {
+			if i >= contentH {
+				break
+			}
+			kCol := styleHelpKey.Render(runewidth.FillRight(r.key, 11))
+			aCol := styleHelpRun.Render(runewidth.FillRight(r.act, 13))
+			dMax := maxInt(12, innerW-27)
+			dCol := styleHelpDesc.Render(truncateWidth(r.desc, dMax))
+			bodyLines = append(bodyLines, kCol+"  "+aCol+"  "+dCol)
+		}
 	}
-	b.WriteString("\n" + styleDim.Render("Tip: Run `p <query>` to open filtered directly, or `p save` to save your last shell command."))
-	return styleModal.Width(width - 2).Height(height - 2).Render(strings.TrimRight(b.String(), "\n"))
+
+	out := make([]string, 0, height)
+	out = append(out, lipgloss.NewStyle().MaxWidth(width).Render(titleLine))
+	out = append(out, lipgloss.NewStyle().MaxWidth(width).Render(ruleLine))
+	out = append(out, "")
+	for i := 0; i < len(bodyLines) && i < contentH; i++ {
+		out = append(out, lipgloss.NewStyle().MaxWidth(width).Render(padL+bodyLines[i]))
+	}
+	for len(out) < height-1 {
+		out = append(out, "")
+	}
+	tip := padL + styleMuted.Render(truncateWidth("Tip: Run `p <query>` to filter on launch, `p save` for last command, or `p stats` for dashboard.", innerW))
+	out = append(out, lipgloss.NewStyle().MaxWidth(width).Render(tip))
+	return strings.Join(out, "\n")
 }
 
 func (m Model) renderStatusBar(width int) string {
@@ -1050,13 +1036,13 @@ func (m Model) renderStatusBar(width int) string {
 }
 
 type cmdSpan struct {
-	text    string
-	isParam bool
+	text string
+	kind shellTokKind
 }
 
 // hardWrapHighlightedCommand wraps a command string to maxW terminal columns,
-// preserving <param> highlighting and hard-breaking arbitrarily long unbroken
-// tokens (URLs, paths, flags, CJK) so detail views never overflow.
+// preserving shell syntax + <param> highlighting and hard-breaking arbitrarily long
+// unbroken tokens (URLs, paths, flags, CJK) so detail views never overflow.
 func hardWrapHighlightedCommand(cmd string, maxW int) string {
 	if maxW < 4 {
 		maxW = 4
@@ -1070,32 +1056,22 @@ func hardWrapHighlightedCommand(cmd string, maxW int) string {
 			outLines = append(outLines, "")
 			continue
 		}
+		kinds := classifyShellBytes(rawLine, nil)
+		// Group consecutive bytes of identical kind, splitting spaces as separate tokens for word wrapping.
 		var tokens []cmdSpan
-		matches := dialog.ScanParamRanges(rawLine)
-		pos := 0
-		addPlain := func(seg string) {
-			for len(seg) > 0 {
-				idx := strings.IndexByte(seg, ' ')
-				if idx < 0 {
-					tokens = append(tokens, cmdSpan{text: seg})
-					break
-				}
-				if idx > 0 {
-					tokens = append(tokens, cmdSpan{text: seg[:idx]})
-				}
-				tokens = append(tokens, cmdSpan{text: " "})
-				seg = seg[idx+1:]
+		i := 0
+		for i < len(rawLine) {
+			if rawLine[i] == ' ' {
+				tokens = append(tokens, cmdSpan{text: " ", kind: tokPlain})
+				i++
+				continue
 			}
-		}
-		for _, m := range matches {
-			if m[0] > pos {
-				addPlain(rawLine[pos:m[0]])
+			k := kinds[i]
+			start := i
+			for i < len(rawLine) && rawLine[i] != ' ' && kinds[i] == k {
+				i++
 			}
-			tokens = append(tokens, cmdSpan{text: rawLine[m[0]:m[1]], isParam: true})
-			pos = m[1]
-		}
-		if pos < len(rawLine) {
-			addPlain(rawLine[pos:])
+			tokens = append(tokens, cmdSpan{text: rawLine[start:i], kind: k})
 		}
 
 		var curLine strings.Builder
@@ -1104,6 +1080,13 @@ func hardWrapHighlightedCommand(cmd string, maxW int) string {
 			outLines = append(outLines, curLine.String())
 			curLine.Reset()
 			col = 0
+		}
+
+		renderTok := func(s string, k shellTokKind) string {
+			if k == tokPlain {
+				return s
+			}
+			return styleForShellTok(k, true, true).Render(s)
 		}
 
 		for _, tok := range tokens {
@@ -1118,11 +1101,7 @@ func hardWrapHighlightedCommand(cmd string, maxW int) string {
 				}
 			}
 			if col+tokW <= maxW {
-				if tok.isParam {
-					curLine.WriteString(styleParamToken.Render(tok.text))
-				} else {
-					curLine.WriteString(tok.text)
-				}
+				curLine.WriteString(renderTok(tok.text, tok.kind))
 				col += tokW
 				continue
 			}
@@ -1132,11 +1111,7 @@ func hardWrapHighlightedCommand(cmd string, maxW int) string {
 				if chunk.Len() == 0 {
 					return
 				}
-				if tok.isParam {
-					curLine.WriteString(styleParamToken.Render(chunk.String()))
-				} else {
-					curLine.WriteString(chunk.String())
-				}
+				curLine.WriteString(renderTok(chunk.String(), tok.kind))
 				chunk.Reset()
 			}
 			for _, r := range tok.text {

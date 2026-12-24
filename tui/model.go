@@ -244,8 +244,8 @@ func (m Model) bodyHeight() int {
 	if h < 16 {
 		h = 16
 	}
-	// Layout: header(1) + input(1) + topRule(1) + body + bottomRule(1) + statusBar(1) = 5 chrome lines
-	bodyH := h - 5
+	// Layout: header(1) + input(1) + topRule(1) + body + statusBar(1) = 4 chrome lines
+	bodyH := h - 4
 	if bodyH < 6 {
 		bodyH = 6
 	}
