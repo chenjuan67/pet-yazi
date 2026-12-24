@@ -861,21 +861,24 @@ func TestView_TwoColCardLayoutAndAdaptiveDetailStrip(t *testing.T) {
 	require.GreaterOrEqual(t, descLineIdx, 0)
 	assert.Equal(t, descLineIdx+1, cmdLineIdx, "single-line command preview must appear directly beneath description")
 
-	// Move cursor to long command -> adaptive bottom detail strip automatically opens!
+	// Move cursor to long command -> does NOT auto-pop Preview panel (layout stays steady)
 	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
 	m = u.(Model)
-	assert.True(t, m.needsAutoDetail(longSnip, mainW))
-	assert.Greater(t, m.computeDetailHeight(mainW, m.bodyHeight()), 0)
-	assert.Contains(t, m.View(), "$ docker build")
-
-	// Ctrl+P toggles manual detail view even on short snippet
-	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
-	m = u.(Model)
+	assert.False(t, m.needsAutoDetail(longSnip, mainW))
 	assert.Equal(t, 0, m.computeDetailHeight(mainW, m.bodyHeight()))
+
+	// Ctrl+P manually toggles Preview panel when explicitly requested
 	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
 	m = u.(Model)
 	assert.True(t, m.showDetail)
 	assert.Greater(t, m.computeDetailHeight(mainW, m.bodyHeight()), 0)
+	assert.Contains(t, m.View(), "$ docker build")
+
+	// Ctrl+P again closes Preview panel
+	u, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlP})
+	m = u.(Model)
+	assert.False(t, m.showDetail)
+	assert.Equal(t, 0, m.computeDetailHeight(mainW, m.bodyHeight()))
 }
 
 func TestFuzzySubsequence_RuneAware(t *testing.T) {
@@ -1185,11 +1188,13 @@ func TestView_FloatingPanelsAndFullCardHighlight(t *testing.T) {
 	assert.Contains(t, view, "Snippets")
 
 	// Selected card must show continuous two-line '▌' indicator (Line 1 description + Line 2 command)
+	// and next card must start immediately on Line 3 with no blank separator line.
 	_, mainW := m.computeFloatingPanelWidths(98)
 	mainLines := m.renderMainColLines(mainW, 14)
-	require.GreaterOrEqual(t, len(mainLines), 2)
+	require.GreaterOrEqual(t, len(mainLines), 4)
 	assert.Contains(t, mainLines[0], "▌")
 	assert.Contains(t, mainLines[1], "▌")
+	assert.Contains(t, mainLines[2], "long deploy")
 
 	// Narrow screen (< 76 cols) auto-collapses Tags panel when focused on Snippets
 	u, _ = m.Update(tea.WindowSizeMsg{Width: 72, Height: 22})

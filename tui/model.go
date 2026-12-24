@@ -234,9 +234,9 @@ func snippetVisibleTags(s snippet.SnippetInfo) []string {
 }
 
 // snippetRowHeight returns the vertical line budget per snippet card in the main list
-// (Line 1: description + tags, Line 2: single-line command preview, plus 1 blank separator line).
+// (Line 1: description + tags, Line 2: single-line command preview).
 func snippetRowHeight(_ snippet.SnippetInfo) int {
-	return 3
+	return 2
 }
 
 func (m Model) bodyHeight() int {
@@ -329,13 +329,13 @@ func (m *Model) ensureCursorVisible() {
 		if m.cursor < m.scroll {
 			m.scroll = m.cursor
 		} else {
-			// Each item takes 2 lines + 1 blank line after it (last visible item does not need trailing blank).
+			// Each card takes exactly 2 lines (description + command preview, no blank separator).
 			calcLines := func(from, to int) int {
 				count := to - from + 1
 				if count <= 0 {
 					return 0
 				}
-				return count*3 - 1
+				return count * 2
 			}
 			for calcLines(m.scroll, m.cursor) > vh && m.scroll < m.cursor {
 				m.scroll++

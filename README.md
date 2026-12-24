@@ -20,7 +20,7 @@
 - **启动自动跟随 Yazi 主题**：自动读取 `$YAZI_CONFIG_HOME/theme.toml` 或 `~/.config/yazi/theme.toml` 的配色与圆角胶囊样式（未安装 Yazi 时自动回退到内置 Catppuccin Mocha 主题）。
 - **左栏（分类与标签）**：内置 `All`、`Recent`、`Project` 视图与自动聚合的标签列表，极简无外框，仅用细竖线分隔。
 - **右主栏（双行卡片列表）**：第 1 行展示「描述 + 右对齐标签」，第 2 行展示带 `$ ` 前缀的单行命令预览（高亮 `<param>` 占位符与当前搜索词），支持 <kbd>Space</kbd>/<kbd>v</kbd> 批量多选与项目级 `*` 标识。
-- **底部自适应详情抽屉**：短命令不占额外空间；遇到超长命令、多行命令、自定义 `workdir`/`shell` 或 `output` 时自动在底部展开完整详情，也可随时按 <kbd>Ctrl</kbd>+<kbd>P</kbd> 手动开关并用 <kbd>J</kbd>/<kbd>K</kbd> 滚屏。
+- **按需详情预览（`Ctrl+P`）**：列表高度始终稳定不跳动，遇到超长/多行命令需要查看全貌时按 <kbd>Ctrl</kbd>+<kbd>P</kbd> 手动开关底部详情卡片并用 <kbd>J</kbd>/<kbd>K</kbd> 滚屏。
 - **底部状态栏**：Yazi 风格圆角模式胶囊（`NOR` / `FLT` / `SEL N` / `FND` / `PRM` / `DEL` / `STS` / `HLP` / `ERR`）、来源文件提示、排序模式与游标位置。
 - **内置统计仪表盘**：在 TUI 内按 <kbd>g</kbd> → <kbd>i</kbd>（或 <kbd>F2</kbd>），或在终端执行 `pet stats`（支持 `--top`、`--unused`、`--json`/`--yaml`），可视化查看总览指标、Top 常用命令条形图、Tag 分布、重复/吃灰片段体检，并可在 TUI 中按 <kbd>Enter</kbd> 直接跳转到目标片段或标签。
 

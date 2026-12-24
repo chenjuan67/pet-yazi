@@ -569,25 +569,8 @@ func singleLineCommandPreview(cmd string, maxW int, active bool, hlTokens []stri
 	return renderShellSingleLine(flat.String(), maxW, active, hlTokens)
 }
 
-func (m Model) needsAutoDetail(s snippet.SnippetInfo, mainW int) bool {
-	if m.showDetail {
-		return true
-	}
-	if strings.Contains(s.Command, "\n") {
-		return true
-	}
-	contentW := maxInt(16, mainW-4)
-	cmdMaxW := maxInt(10, contentW-3)
-	if runewidth.StringWidth(s.Command) > cmdMaxW {
-		return true
-	}
-	if IsProjectSnippet(s) && !snippet.IsSnippetTrusted(s) {
-		return true
-	}
-	if s.WorkDir != "" || len(s.Shell) > 0 || s.Output != "" {
-		return true
-	}
-	return false
+func (m Model) needsAutoDetail(_ snippet.SnippetInfo, _ int) bool {
+	return m.showDetail
 }
 
 func (m Model) buildDetailLines(s snippet.SnippetInfo, contentW int) []string {
@@ -732,14 +715,7 @@ func (m Model) renderMainColLines(mainW, innerH int) []string {
 	} else {
 		usedLines := 0
 		for i := m.scroll; i < len(m.filtered); i++ {
-			// Add 1 blank breathing line between cards
-			if i > m.scroll {
-				if usedLines+3 > listAvail {
-					break
-				}
-				listLines = append(listLines, "")
-				usedLines++
-			} else if usedLines+2 > listAvail {
+			if usedLines+2 > listAvail {
 				break
 			}
 
@@ -1172,8 +1148,16 @@ func (m Model) renderStatusBar(width int) string {
 		} else {
 			midInfo = styleOk.Render(m.statusMsg)
 		}
-	} else if len(m.filtered) > 0 && m.filtered[m.cursor].Filename != "" {
-		midInfo = styleDim.Render(filepath.Base(m.filtered[m.cursor].Filename))
+	} else if len(m.filtered) > 0 && m.cursor >= 0 && m.cursor < len(m.filtered) {
+		cur := m.filtered[m.cursor]
+		fname := "snippet.toml"
+		if cur.Filename != "" {
+			fname = filepath.Base(cur.Filename)
+		}
+		midInfo = styleDim.Render(fname)
+		if IsProjectSnippet(cur) && !snippet.IsSnippetTrusted(cur) {
+			midInfo += " " + styleErr.Render("[untrusted · t]")
+		}
 	} else {
 		midInfo = styleDim.Render("snippet.toml")
 	}
