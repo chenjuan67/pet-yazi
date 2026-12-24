@@ -1147,3 +1147,59 @@ func TestShellSyntaxClassify(t *testing.T) {
 	assert.Equal(t, tokFlag, kinds[strings.Index(cmd, "-i")])
 	assert.Equal(t, tokString, kinds[strings.Index(cmd, `"err"`)])
 }
+
+func TestView_FloatingPanelsAndFullCardHighlight(t *testing.T) {
+	snips := []snippet.SnippetInfo{
+		{
+			Filename:    "/home/user/.config/pet/snippet.toml",
+			Description: "pio build",
+			Command:     "pio run -t compiledb",
+			Tag:         []string{"pio", "build"},
+		},
+		{
+			Filename:    "/home/user/.config/pet/snippet.toml",
+			Description: "docker logs",
+			Command:     "docker logs -f --tail=100 <container>",
+			Tag:         []string{"docker"},
+		},
+		{
+			Filename:    "/tmp/repo/.pet.toml",
+			Description: "long deploy",
+			Command:     "docker build -t registry.example.com/org/app:<tag=latest> . && docker push registry.example.com/org/app:<tag=latest>",
+			Tag:         []string{"docker", "deploy"},
+		},
+	}
+
+	m := NewModel(snips, nil, Options{StartFilter: true, SortBy: "description"})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m = u.(Model)
+
+	view := m.View()
+	lines := strings.Split(view, "\n")
+	require.Equal(t, 24, len(lines), "floating panel view should fill exact terminal height")
+	for i, line := range lines {
+		assert.LessOrEqual(t, lipgloss.Width(line), 100, "line %d overflowed width", i)
+	}
+	assert.Contains(t, view, "Filter")
+	assert.Contains(t, view, "Tags")
+	assert.Contains(t, view, "Snippets")
+
+	// Selected card must show continuous two-line '▌' indicator (Line 1 description + Line 2 command)
+	_, mainW := m.computeFloatingPanelWidths(98)
+	mainLines := m.renderMainColLines(mainW, 14)
+	require.GreaterOrEqual(t, len(mainLines), 2)
+	assert.Contains(t, mainLines[0], "▌")
+	assert.Contains(t, mainLines[1], "▌")
+
+	// Narrow screen (< 76 cols) auto-collapses Tags panel when focused on Snippets
+	u, _ = m.Update(tea.WindowSizeMsg{Width: 72, Height: 22})
+	m = u.(Model)
+	narrowLeftW, narrowMainW := m.computeFloatingPanelWidths(70)
+	assert.Equal(t, 0, narrowLeftW)
+	assert.Equal(t, 70, narrowMainW)
+	narrowLines := strings.Split(m.View(), "\n")
+	assert.LessOrEqual(t, len(narrowLines), 22)
+	for i, line := range narrowLines {
+		assert.LessOrEqual(t, lipgloss.Width(line), 72, "narrow line %d overflowed width", i)
+	}
+}

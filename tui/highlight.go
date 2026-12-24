@@ -224,6 +224,14 @@ func styleForShellTok(kind shellTokKind, active, detail bool) lipgloss.Style {
 
 // renderShellSingleLine renders a syntax-highlighted single-line command truncated to maxW columns.
 func renderShellSingleLine(flatStr string, maxW int, active bool, hlTokens []string) string {
+	s, _ := renderShellSingleLineWithBg(flatStr, maxW, active, hlTokens, "")
+	return s
+}
+
+// renderShellSingleLineWithBg renders a syntax-highlighted single-line command truncated to maxW
+// columns, optionally applying a uniform background color to every token (for seamless full-card
+// selection highlight), and returns both the rendered string and its exact terminal column width.
+func renderShellSingleLineWithBg(flatStr string, maxW int, active bool, hlTokens []string, bg lipgloss.Color) (string, int) {
 	if maxW < 6 {
 		maxW = 6
 	}
@@ -244,7 +252,11 @@ func renderShellSingleLine(flatStr string, maxW int, active bool, hlTokens []str
 		if seg.Len() == 0 {
 			return
 		}
-		out.WriteString(styleForShellTok(curKind, active, false).Render(seg.String()))
+		st := styleForShellTok(curKind, active, false)
+		if bg != "" {
+			st = st.Background(bg)
+		}
+		out.WriteString(st.Render(seg.String()))
 		seg.Reset()
 	}
 
@@ -269,7 +281,12 @@ func renderShellSingleLine(flatStr string, maxW int, active bool, hlTokens []str
 	}
 	flush()
 	if truncated {
-		out.WriteString(styleMuted.Render("…"))
+		ellSt := styleMuted
+		if bg != "" {
+			ellSt = ellSt.Background(bg)
+		}
+		out.WriteString(ellSt.Render("…"))
+		usedW++
 	}
-	return out.String()
+	return out.String(), usedW
 }

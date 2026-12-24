@@ -100,32 +100,280 @@ func (m Model) View() string {
 		return lipgloss.JoinVertical(lipgloss.Left, topBar, body, statusBar)
 	}
 
-	header := m.renderHeaderBar(w)
-	inputBar := m.renderTopInputBar(w)
-	leftW, mainW := computeTwoColumnWidths(w)
-	topRule := styleDivider.Render(strings.Repeat("─", leftW) + "┬" + strings.Repeat("─", mainW))
-	bodyH := m.bodyHeight()
-	body := m.renderTwoColumns(leftW, mainW, bodyH)
-	statusBar := m.renderStatusBar(w)
+	innerW := w - 2
+	searchPanel := m.renderSearchPanel(innerW)
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, inputBar, topRule, body, statusBar)
+	leftW, mainW := m.computeFloatingPanelWidths(innerW)
+	totalBodyH := m.bodyHeight()
+	previewH := m.computeDetailHeight(mainW, totalBodyH)
+	panelsH := totalBodyH - previewH
+	if panelsH < 5 {
+		panelsH = 5
+		previewH = maxInt(0, totalBodyH-panelsH)
+	}
+
+	middleRow := m.renderFloatingPanels(leftW, mainW, panelsH)
+
+	var sections []string
+	sections = append(sections, padBlockHorizontal(searchPanel, 1))
+	sections = append(sections, padBlockHorizontal(middleRow, 1))
+	if previewH > 0 && len(m.filtered) > 0 && m.cursor >= 0 && m.cursor < len(m.filtered) {
+		previewPanel := m.renderPreviewPanel(innerW, previewH)
+		sections = append(sections, padBlockHorizontal(previewPanel, 1))
+	}
+	sections = append(sections, m.renderStatusBar(w))
+
+	return lipgloss.JoinVertical(lipgloss.Left, sections...)
+}
+
+func padBlockHorizontal(block string, margin int) string {
+	if margin <= 0 {
+		return block
+	}
+	pad := strings.Repeat(" ", margin)
+	lines := strings.Split(block, "\n")
+	for i, l := range lines {
+		lines[i] = pad + l + pad
+	}
+	return strings.Join(lines, "\n")
+}
+
+// renderTitledPanel renders a crisp Telescope/Lazygit-style rounded panel with an embedded
+// left title and optional right title directly on the top border, strictly clamped to (width, height).
+func renderTitledPanel(width, height int, title, rightTitle string, borderColor, titleColor lipgloss.Color, lines []string) string {
+	if width < 10 {
+		width = 10
+	}
+	if height < 3 {
+		height = 3
+	}
+	bSt := lipgloss.NewStyle().Foreground(borderColor)
+	tSt := lipgloss.NewStyle().Foreground(titleColor).Bold(true)
+	rtSt := lipgloss.NewStyle().Foreground(activeTheme.Overlay2)
+
+	// Build top border: ╭─ <title> ───────── <rightTitle> ─╮
+	innerTopW := width - 2
+	var top strings.Builder
+	top.WriteString(bSt.Render("╭"))
+
+	leftSeg := ""
+	leftW := 0
+	if title != "" {
+		maxT := innerTopW - 4
+		if rightTitle != "" {
+			maxT = innerTopW - runewidth.StringWidth(rightTitle) - 7
+		}
+		if maxT < 4 {
+			maxT = 4
+		}
+		tStr := truncateWidth(title, maxT)
+		leftSeg = bSt.Render("─") + " " + tSt.Render(tStr) + " "
+		leftW = 1 + 1 + runewidth.StringWidth(tStr) + 1
+	}
+
+	rightSeg := ""
+	rightW := 0
+	if rightTitle != "" {
+		maxRT := innerTopW - leftW - 4
+		if maxRT >= 4 {
+			rtStr := truncateWidth(rightTitle, maxRT)
+			rightSeg = " " + rtSt.Render(rtStr) + " " + bSt.Render("─")
+			rightW = 1 + runewidth.StringWidth(rtStr) + 1 + 1
+		}
+	}
+
+	fillW := innerTopW - leftW - rightW
+	if fillW < 0 {
+		fillW = 0
+	}
+	top.WriteString(leftSeg)
+	if fillW > 0 {
+		top.WriteString(bSt.Render(strings.Repeat("─", fillW)))
+	}
+	top.WriteString(rightSeg)
+	top.WriteString(bSt.Render("╮"))
+
+	// Build body rows: │ <content padded to contentW> │
+	innerH := height - 2
+	contentW := maxInt(2, width-4)
+	bodyRows := make([]string, 0, height)
+	bodyRows = append(bodyRows, top.String())
+	vBar := bSt.Render("│")
+	for i := 0; i < innerH; i++ {
+		raw := ""
+		if i < len(lines) {
+			raw = lines[i]
+		}
+		cell := padOrTrimLine(raw, contentW)
+		bodyRows = append(bodyRows, vBar+" "+cell+" "+vBar)
+	}
+	bodyRows = append(bodyRows, bSt.Render("╰"+strings.Repeat("─", innerTopW)+"╯"))
+	return strings.Join(bodyRows, "\n")
+}
+
+func (m Model) computeFloatingPanelWidths(innerW int) (leftW, mainW int) {
+	// Auto-collapse Tags panel on very narrow splits when focused on Snippets
+	if innerW < 74 && m.focus == focusList && !m.catSearching {
+		return 0, innerW
+	}
+	leftW = innerW * 22 / 100
+	if leftW < 19 {
+		leftW = 19
+	}
+	if leftW > 26 {
+		leftW = 26
+	}
+	mainW = innerW - leftW - 1 // 1-column gutter between floating panels
+	if mainW < 42 {
+		mainW = 42
+		leftW = maxInt(16, innerW-mainW-1)
+	}
+	return leftW, mainW
 }
 
 func computeTwoColumnWidths(width int) (leftW, mainW int) {
-	// Borderless 2-column split: leftW + 1 (vertical '│') + mainW == width
-	leftW = width * 21 / 100
-	if leftW < 18 {
-		leftW = 18
+	// Compatibility helper: returns panel widths inside outer 1-col margins
+	innerW := maxInt(60, width-2)
+	leftW = innerW * 22 / 100
+	if leftW < 19 {
+		leftW = 19
 	}
-	if leftW > 28 {
-		leftW = 28
+	if leftW > 26 {
+		leftW = 26
 	}
-	mainW = width - leftW - 1
-	if mainW < 40 {
-		mainW = 40
-		leftW = maxInt(14, width-mainW-1)
+	mainW = innerW - leftW - 1
+	if mainW < 42 {
+		mainW = 42
+		leftW = maxInt(16, innerW-mainW-1)
 	}
 	return leftW, mainW
+}
+
+func (m Model) renderSearchPanel(innerW int) string {
+	borderColor := activeTheme.Surface1
+	titleColor := activeTheme.Overlay1
+	title := "Search"
+	rightTitle := fmt.Sprintf("%d / %d", len(m.filtered), len(m.allSnippets))
+
+	var content string
+	switch {
+	case m.finding:
+		borderColor = activeTheme.Yellow
+		titleColor = activeTheme.Yellow
+		title = "Find"
+		p := "/ "
+		if m.findBackward {
+			p = "? "
+		}
+		content = stylePromptFind.Render(p) + m.findInput.View()
+		rightTitle = "Enter jump · Esc done"
+	case m.catSearching:
+		borderColor = activeTheme.Pink
+		titleColor = activeTheme.Pink
+		title = "Filter Tags"
+		content = stylePromptTag.Render("❯ ") + m.catSearchInput.View()
+		rightTitle = fmt.Sprintf("%d tags", len(m.categories))
+	case m.searching:
+		borderColor = activeTheme.Teal
+		titleColor = activeTheme.Teal
+		title = "Filter"
+		content = stylePromptActive.Render("❯ ") + m.searchInput.View()
+	case m.searchInput.Value() != "":
+		borderColor = activeTheme.Surface2
+		titleColor = activeTheme.Subtext0
+		title = "Filtered"
+		content = stylePromptActive.Render("❯ ") + styleDescNormal.Render(truncateWidth(m.searchInput.Value(), maxInt(12, innerW-12)))
+	default:
+		content = styleMuted.Render("❯ press f to filter · #tag · / find")
+	}
+
+	return renderTitledPanel(innerW, 3, title, rightTitle, borderColor, titleColor, []string{content})
+}
+
+func (m Model) renderFloatingPanels(leftW, mainW, panelsH int) string {
+	innerH := maxInt(2, panelsH-2)
+
+	// Snippets panel border & titles
+	snipBorder := activeTheme.Surface1
+	snipTitleColor := activeTheme.Overlay2
+	if m.focus == focusList && !m.searching && !m.finding && !m.catSearching {
+		snipBorder = activeTheme.Blue
+		snipTitleColor = activeTheme.Blue
+	} else if m.searching {
+		snipBorder = activeTheme.Surface2
+		snipTitleColor = activeTheme.Subtext0
+	}
+
+	snipTitle := "Snippets"
+	if cat := m.activeCategory(); cat.Kind != CategoryAll {
+		snipTitle = "Snippets · " + cat.Label()
+	}
+	snipRight := "sort: " + m.sortMode.Label()
+	if m.findQuery != "" && !m.finding {
+		prefix := "/"
+		if m.findBackward {
+			prefix = "?"
+		}
+		snipRight = prefix + truncateWidth(m.findQuery, 14) + " · " + snipRight
+	}
+
+	mainLines := m.renderMainColLines(mainW, innerH)
+	mainPanel := renderTitledPanel(mainW, panelsH, snipTitle, snipRight, snipBorder, snipTitleColor, mainLines)
+
+	if leftW == 0 {
+		return mainPanel
+	}
+
+	// Tags panel border & titles
+	tagBorder := activeTheme.Surface1
+	tagTitleColor := activeTheme.Overlay2
+	if m.focus == focusCategories {
+		tagBorder = activeTheme.Blue
+		tagTitleColor = activeTheme.Blue
+		if m.catSearching {
+			tagBorder = activeTheme.Pink
+			tagTitleColor = activeTheme.Pink
+		}
+	}
+	leftLines := m.renderCategoriesLines(leftW, innerH)
+	leftPanel := renderTitledPanel(leftW, panelsH, "Tags", "", tagBorder, tagTitleColor, leftLines)
+
+	return lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, " ", mainPanel)
+}
+
+func (m Model) renderPreviewPanel(innerW, previewH int) string {
+	s := m.filtered[m.cursor]
+	contentW := maxInt(16, innerW-4)
+	allDetail := m.buildDetailLines(s, contentW)
+
+	innerH := maxInt(1, previewH-2)
+	scroll := m.previewScroll
+	maxScroll := len(allDetail) - innerH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	visible := append([]string{}, allDetail[scroll:minInt(len(allDetail), scroll+innerH)]...)
+	if scroll+innerH < len(allDetail) && len(visible) > 0 {
+		visible[len(visible)-1] = "  " + styleDim.Render("… (J/K scroll · Ctrl+P expand)")
+	}
+
+	borderColor := activeTheme.Surface2
+	titleColor := activeTheme.Subtext0
+	if m.showDetail {
+		borderColor = activeTheme.Blue
+		titleColor = activeTheme.Blue
+	}
+	fname := "snippet.toml"
+	if s.Filename != "" {
+		fname = filepath.Base(s.Filename)
+	}
+	return renderTitledPanel(innerW, previewH, "Preview", fname, borderColor, titleColor, visible)
 }
 
 func (m Model) renderHeaderBar(width int) string {
@@ -160,74 +408,6 @@ func (m Model) renderHeaderBar(width int) string {
 	return lipgloss.NewStyle().MaxWidth(width).Render(left + strings.Repeat(" ", gap) + right + " ")
 }
 
-func (m Model) renderTopInputBar(width int) string {
-	var left string
-	var right string
-
-	switch {
-	case m.finding:
-		p := " / "
-		if m.findBackward {
-			p = " ? "
-		}
-		left = stylePromptFind.Render(p) + m.findInput.View()
-		right = styleTopMeta.Render("Enter:jump  Esc:done ")
-	case m.catSearching:
-		left = stylePromptTag.Render(" ❯ tag: ") + m.catSearchInput.View()
-		right = styleTopMeta.Render(fmt.Sprintf("%d tags  Esc:clear ", len(m.categories)))
-	case m.searching:
-		left = stylePromptActive.Render(" ❯ ") + m.searchInput.View()
-		right = styleTopMeta.Render(fmt.Sprintf("%d/%d  Enter:put  Esc:NOR ", len(m.filtered), len(m.allSnippets)))
-	case m.searchInput.Value() != "":
-		left = stylePromptActive.Render(" ❯ ") + styleDescNormal.Render(truncateWidth(m.searchInput.Value(), maxInt(10, width-28)))
-		right = styleTopMeta.Render(fmt.Sprintf("%d/%d  Esc:clear ", len(m.filtered), len(m.allSnippets)))
-	default:
-		left = styleMuted.Render(" ❯ press f to filter (#tag supported), / to find, F1 for help")
-		right = styleTopMeta.Render(fmt.Sprintf("%d snippets ", len(m.filtered)))
-	}
-
-	maxLeft := width - lipgloss.Width(right) - 1
-	if maxLeft < 10 {
-		maxLeft = 10
-	}
-	left = lipgloss.NewStyle().MaxWidth(maxLeft).Render(left)
-	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 1 {
-		gap = 1
-	}
-	return lipgloss.NewStyle().MaxWidth(width).Render(left + strings.Repeat(" ", gap) + right)
-}
-
-func (m Model) renderTwoColumns(leftW, mainW, bodyH int) string {
-	leftLines := m.renderCategoriesLines(leftW, bodyH)
-	mainLines := m.renderMainColLines(mainW, bodyH)
-
-	// Pad both sides to exact bodyH lines
-	for len(leftLines) < bodyH {
-		leftLines = append(leftLines, strings.Repeat(" ", leftW))
-	}
-	for len(mainLines) < bodyH {
-		mainLines = append(mainLines, "")
-	}
-
-	divChar := styleDivider.Render("│")
-	joined := make([]string, bodyH)
-	for i := 0; i < bodyH; i++ {
-		lCell := padOrTrimLine(leftLines[i], leftW)
-		mCell := lipgloss.NewStyle().MaxWidth(mainW).Render(mainLines[i])
-		// Connect horizontal detail divider cleanly with a '├' tee when detail strip starts
-		sep := divChar
-		if strings.HasPrefix(mainLines[i], detailTeeMarker) {
-			sep = styleDivider.Render("├")
-			mCell = lipgloss.NewStyle().MaxWidth(mainW).Render(strings.TrimPrefix(mainLines[i], detailTeeMarker))
-		}
-		joined[i] = lCell + sep + mCell
-	}
-	return strings.Join(joined, "\n")
-}
-
-const detailTeeMarker = "\x00TEE\x00"
-
 func padOrTrimLine(line string, w int) string {
 	lw := lipgloss.Width(line)
 	if lw > w {
@@ -240,13 +420,13 @@ func padOrTrimLine(line string, w int) string {
 }
 
 func (m Model) renderCategoriesLines(colW, bodyH int) []string {
-	contentW := colW - 2 // 1 space left + 1 space right
+	contentW := colW - 4 // panel border(2) + padding(2)
 	if contentW < 10 {
 		contentW = 10
 	}
 
 	if len(m.categories) == 0 {
-		return []string{" " + styleDim.Render(truncateWidth("No matching tags", contentW)) + " "}
+		return []string{styleDim.Render(truncateWidth("No matching tags", contentW))}
 	}
 
 	ch := m.catViewportHeight()
@@ -259,7 +439,7 @@ func (m Model) renderCategoriesLines(colW, bodyH int) []string {
 	for i := m.catScroll; i < end; i++ {
 		c := m.categories[i]
 		if i > m.catScroll && c.Kind == CategoryTag && m.categories[i-1].Kind != CategoryTag {
-			lines = append(lines, " "+styleMuted.Render(strings.Repeat("─", contentW))+" ")
+			lines = append(lines, styleDivider.Render(strings.Repeat("─", contentW)))
 		}
 
 		lbl := c.Label()
@@ -299,15 +479,15 @@ func (m Model) renderCategoriesLines(colW, bodyH int) []string {
 				txtSt = styleCursorTagOnRow
 			}
 			row := bar + txtSt.Render(lbl) + styleCursorSpaceOnRow.Render(strings.Repeat(" ", pad)) + cntSt.Render(cnt)
-			lines = append(lines, " "+row+" ")
+			lines = append(lines, row)
 		} else if c.Kind == CategoryTag {
 			lblStr := styleTag.Render(lbl)
 			if m.findQuery != "" && m.findPane == focusCategories && CategoryMatchesQuery(c, m.findQuery) {
 				lblStr = styleFindMatch.Render(lbl)
 			}
-			lines = append(lines, "   "+lblStr+strings.Repeat(" ", pad)+styleCatCount.Render(cnt)+" ")
+			lines = append(lines, "  "+lblStr+strings.Repeat(" ", pad)+styleCatCount.Render(cnt))
 		} else {
-			lines = append(lines, "   "+styleCatNormal.Render(lbl)+strings.Repeat(" ", pad)+styleCatCount.Render(cnt)+" ")
+			lines = append(lines, "  "+styleCatNormal.Render(lbl)+strings.Repeat(" ", pad)+styleCatCount.Render(cnt))
 		}
 	}
 	if len(lines) > bodyH {
@@ -396,7 +576,7 @@ func (m Model) needsAutoDetail(s snippet.SnippetInfo, mainW int) bool {
 	if strings.Contains(s.Command, "\n") {
 		return true
 	}
-	contentW := maxInt(16, mainW-2)
+	contentW := maxInt(16, mainW-4)
 	cmdMaxW := maxInt(10, contentW-3)
 	if runewidth.StringWidth(s.Command) > cmdMaxW {
 		return true
@@ -410,8 +590,10 @@ func (m Model) needsAutoDetail(s snippet.SnippetInfo, mainW int) bool {
 	return false
 }
 
-func (m Model) buildDetailLines(s snippet.SnippetInfo, mainW int) []string {
-	contentW := maxInt(16, mainW-2)
+func (m Model) buildDetailLines(s snippet.SnippetInfo, contentW int) []string {
+	if contentW < 16 {
+		contentW = 16
+	}
 	var lines []string
 
 	// Wrapped full command with "$ " prefix
@@ -420,9 +602,9 @@ func (m Model) buildDetailLines(s snippet.SnippetInfo, mainW int) []string {
 	cmdLines := strings.Split(wrapped, "\n")
 	for i, cl := range cmdLines {
 		if i == 0 {
-			lines = append(lines, " "+styleOk.Render("$")+" "+cl)
+			lines = append(lines, styleOk.Render("$")+" "+cl)
 		} else {
-			lines = append(lines, "   "+cl)
+			lines = append(lines, "  "+cl)
 		}
 	}
 
@@ -446,10 +628,10 @@ func (m Model) buildDetailLines(s snippet.SnippetInfo, mainW int) []string {
 		}
 	}
 	if len(meta) > 0 {
-		lines = append(lines, "   "+lipgloss.NewStyle().MaxWidth(contentW-2).Render(strings.Join(meta, "  ")))
+		lines = append(lines, "  "+lipgloss.NewStyle().MaxWidth(contentW-2).Render(strings.Join(meta, "  ")))
 	}
 
-	// Parameters summary (compact single-line per param when showDetail or dynamic/multi)
+	// Parameters summary (compact single-line per param when showDetail)
 	if m.showDetail {
 		specs := dialog.ParseParams(s.Command)
 		for _, sp := range specs {
@@ -463,7 +645,7 @@ func (m Model) buildDetailLines(s snippet.SnippetInfo, mainW int) []string {
 			if sp.Optional {
 				opt = "?"
 			}
-			pLine := fmt.Sprintf("   • %s%s", sp.Name, opt)
+			pLine := fmt.Sprintf("  · %s%s", sp.Name, opt)
 			if val != "" {
 				pLine += " = " + styleParamToken.Render(truncateWidth(val, maxInt(8, contentW-runewidth.StringWidth(pLine)-4)))
 			}
@@ -475,27 +657,19 @@ func (m Model) buildDetailLines(s snippet.SnippetInfo, mainW int) []string {
 		outWrapped := hardWrapPlain(s.Output, maxInt(10, contentW-4))
 		for i, ol := range strings.Split(outWrapped, "\n") {
 			if i >= 2 && !m.showDetail {
-				lines = append(lines, "   "+styleMuted.Render("… (Ctrl+P for full output)"))
+				lines = append(lines, "  "+styleMuted.Render("… (Ctrl+P for full output)"))
 				break
 			}
-			lines = append(lines, "   "+styleDim.Render(ol))
+			lines = append(lines, "  "+styleDim.Render(ol))
 		}
 	}
 
 	return lines
 }
 
-// computeDetailHeight returns the total lines reserved at the bottom of the main column
-// (including 1 divider line) when the adaptive detail strip or Which-key popup is shown.
-func (m Model) computeDetailHeight(mainW, bodyH int) int {
-	if m.whichKey != whichKeyNone {
-		wkBox := m.renderWhichKeyBox(maxInt(20, mainW-2))
-		wkH := len(strings.Split(wkBox, "\n"))
-		if wkH >= bodyH-2 {
-			return maxInt(0, bodyH-2)
-		}
-		return wkH
-	}
+// computeDetailHeight returns the total height (including top & bottom borders)
+// reserved for the floating bottom Preview panel when auto-triggered or manually toggled.
+func (m Model) computeDetailHeight(mainW, totalBodyH int) int {
 	if len(m.filtered) == 0 || m.cursor < 0 || m.cursor >= len(m.filtered) {
 		return 0
 	}
@@ -503,29 +677,44 @@ func (m Model) computeDetailHeight(mainW, bodyH int) int {
 	if !m.needsAutoDetail(s, mainW) {
 		return 0
 	}
-	lines := m.buildDetailLines(s, mainW)
-	maxContent := maxInt(2, bodyH/3)
+	// Preview panel spans full inner width
+	w := m.width
+	if w < 72 {
+		w = 72
+	}
+	lines := m.buildDetailLines(s, maxInt(20, w-6))
+	maxContent := maxInt(2, (totalBodyH-6)/3)
+	if maxContent > 4 && !m.showDetail {
+		maxContent = 4
+	}
 	if m.showDetail {
-		maxContent = maxInt(4, bodyH/2)
+		maxContent = maxInt(4, (totalBodyH-6)/2)
 	}
 	contentH := len(lines)
 	if contentH > maxContent {
 		contentH = maxContent
 	}
-	if contentH+1 >= bodyH-2 {
-		contentH = maxInt(1, bodyH-3)
+	if contentH+2 >= totalBodyH-5 {
+		contentH = maxInt(1, totalBodyH-7)
 	}
-	return contentH + 1 // +1 for horizontal divider
+	return contentH + 2 // +2 for top & bottom rounded border
 }
 
-func (m Model) renderMainColLines(mainW, bodyH int) []string {
-	contentW := mainW - 2 // 1 space left + 1 space right
+func (m Model) renderMainColLines(mainW, innerH int) []string {
+	contentW := mainW - 4 // panel border(2) + padding(2)
 	if contentW < 16 {
 		contentW = 16
 	}
 
-	detailH := m.computeDetailHeight(mainW, bodyH)
-	listAvail := bodyH - detailH
+	wkH := 0
+	var wkLines []string
+	if m.whichKey != whichKeyNone {
+		wkBox := m.renderWhichKeyBox(maxInt(20, contentW))
+		wkLines = strings.Split(wkBox, "\n")
+		wkH = len(wkLines)
+	}
+
+	listAvail := innerH - wkH
 	if listAvail < 2 {
 		listAvail = 2
 	}
@@ -537,8 +726,8 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 	}
 	if len(m.filtered) == 0 {
 		listLines = append(listLines,
-			"  "+styleDim.Render("No snippets in this view."),
-			"  "+styleMuted.Render("Press 'a' to add one or Esc to clear filter."),
+			" "+styleDim.Render("No snippets in this view."),
+			" "+styleMuted.Render("Press 'a' to add one or Esc to clear filter."),
 		)
 	} else {
 		usedLines := 0
@@ -558,9 +747,9 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 			_, isSel := m.selected[snippet.SnippetKey(s)]
 			isCur := i == m.cursor
 
-			// Build right-aligned compact tags string (plain text width + rendered)
+			// Build right-aligned compact tags string
 			tags := snippetVisibleTags(s)
-			maxTagsW := contentW * 38 / 100
+			maxTagsW := contentW * 36 / 100
 			if maxTagsW < 10 {
 				maxTagsW = 10
 			}
@@ -590,8 +779,8 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 				tagsW += runewidth.StringWidth(moreStr)
 			}
 
-			// Line 1: [indicator][proj][space] Description ....... tags
-			descBudget := contentW - 3
+			// Line 1: [bar][proj][space] Description ....... tags [1 right pad]
+			descBudget := contentW - 4
 			if tagsW > 0 {
 				descBudget -= tagsW + 2
 			}
@@ -625,12 +814,11 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 				if IsProjectSnippet(s) {
 					projStyled = lipgloss.NewStyle().Foreground(activeTheme.Peach).Background(activeTheme.Surface0).Bold(true).Render("*")
 				}
-				pad := contentW - 3 - descW - tagsW
+				pad := contentW - 4 - descW - tagsW
 				if pad < 0 {
 					pad = 0
 				}
 				var line1 strings.Builder
-				line1.WriteString(" ")
 				line1.WriteString(barSt.Render(leadChar))
 				line1.WriteString(projStyled)
 				line1.WriteString(styleCursorSpaceOnRow.Render(" "))
@@ -647,7 +835,27 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 				if moreStr != "" {
 					line1.WriteString(styleCatActiveCount.Render(moreStr))
 				}
+				line1.WriteString(styleCursorSpaceOnRow.Render(" "))
 				listLines = append(listLines, line1.String())
+				usedLines++
+
+				// Line 2 (FULL-CARD HIGHLIGHT): continuous left bar + syntax-highlighted command on Surface0!
+				cmdBudget := maxInt(8, contentW-4)
+				flatCmd := flattenSingleLineCmd(s.Command)
+				cmdRendered, cmdW := renderShellSingleLineWithBg(flatCmd, cmdBudget, true, hlTokens, activeTheme.Surface0)
+				cmdPad := contentW - 3 - cmdW
+				if cmdPad < 0 {
+					cmdPad = 0
+				}
+				var line2 strings.Builder
+				line2.WriteString(barSt.Render(leadChar))
+				line2.WriteString(styleCursorSpaceOnRow.Render("  "))
+				line2.WriteString(cmdRendered)
+				if cmdPad > 0 {
+					line2.WriteString(styleCursorSpaceOnRow.Render(strings.Repeat(" ", cmdPad)))
+				}
+				listLines = append(listLines, line2.String())
+				usedLines++
 			} else {
 				lead := " "
 				if isSel {
@@ -663,12 +871,12 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 				} else {
 					descRendered = renderHighlightedText(descStr, hlTokens, styleDescNormal, styleMatchHL)
 				}
-				pad := contentW - 3 - descW - tagsW
+				pad := contentW - 4 - descW - tagsW
 				if pad < 1 {
 					pad = 1
 				}
 				var line1 strings.Builder
-				line1.WriteString(" " + lead + projStyled + " " + descRendered)
+				line1.WriteString(lead + projStyled + " " + descRendered)
 				if len(tagPlainParts) > 0 {
 					line1.WriteString(strings.Repeat(" ", pad))
 					for pi, tp := range tagPlainParts {
@@ -682,21 +890,20 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 					}
 				}
 				listLines = append(listLines, line1.String())
-			}
-			usedLines++
+				usedLines++
 
-			// Line 2: Single-line command preview (strictly 1 line, never wraps)
-			cmdPrefix := "    "
-			if isSel {
-				cmdPrefix = " " + styleSelectMark.Render("▎") + "  "
+				cmdPrefix := "   "
+				if isSel {
+					cmdPrefix = styleSelectMark.Render("▎") + "  "
+				}
+				cmdPreview := singleLineCommandPreview(s.Command, maxInt(8, contentW-4), false, hlTokens)
+				listLines = append(listLines, cmdPrefix+cmdPreview)
+				usedLines++
 			}
-			cmdPreview := singleLineCommandPreview(s.Command, maxInt(8, contentW-3), isCur, hlTokens)
-			listLines = append(listLines, cmdPrefix+cmdPreview)
-			usedLines++
 		}
 	}
 
-	// Pad list area up to listAvail so the bottom detail strip or Which-key sits anchored at the bottom
+	// Pad list area up to listAvail so Which-key sits anchored neatly at the bottom
 	for len(listLines) < listAvail {
 		listLines = append(listLines, "")
 	}
@@ -704,43 +911,23 @@ func (m Model) renderMainColLines(mainW, bodyH int) []string {
 		listLines = listLines[:listAvail]
 	}
 
-	if detailH == 0 {
-		return listLines
+	if wkH > 0 {
+		listLines = append(listLines, wkLines...)
 	}
-
-	// Which-key popup takes priority at bottom of main column
-	if m.whichKey != whichKeyNone {
-		wkBox := m.renderWhichKeyBox(maxInt(20, mainW-2))
-		wkLines := strings.Split(wkBox, "\n")
-		for _, wl := range wkLines {
-			listLines = append(listLines, " "+wl)
-		}
-		return listLines
-	}
-
-	// Adaptive bottom detail strip
-	s := m.filtered[m.cursor]
-	allDetail := m.buildDetailLines(s, mainW)
-	contentH := detailH - 1
-	scroll := m.previewScroll
-	maxScroll := len(allDetail) - contentH
-	if maxScroll < 0 {
-		maxScroll = 0
-	}
-	if scroll > maxScroll {
-		scroll = maxScroll
-	}
-	if scroll < 0 {
-		scroll = 0
-	}
-	visible := append([]string{}, allDetail[scroll:minInt(len(allDetail), scroll+contentH)]...)
-	if scroll+contentH < len(allDetail) && len(visible) > 0 {
-		visible[len(visible)-1] = "   " + styleDim.Render("… (J/K scroll · Ctrl+P expand)")
-	}
-
-	listLines = append(listLines, detailTeeMarker+styleDivider.Render(strings.Repeat("─", mainW)))
-	listLines = append(listLines, visible...)
 	return listLines
+}
+
+func flattenSingleLineCmd(cmd string) string {
+	normalized := strings.ReplaceAll(cmd, "\r\n", "\n")
+	rawLines := strings.Split(normalized, "\n")
+	var flat strings.Builder
+	for i, rl := range rawLines {
+		if i > 0 {
+			flat.WriteString(" ↵ ")
+		}
+		flat.WriteString(strings.TrimSpace(rl))
+	}
+	return flat.String()
 }
 
 func (m Model) renderWhichKeyBox(maxW int) string {
@@ -977,7 +1164,6 @@ func (m Model) renderStatusBar(width int) string {
 	if len(m.filtered) > 0 {
 		posStr = fmt.Sprintf("%d/%d", m.cursor+1, len(m.filtered))
 	}
-	rightPill := renderPill(posStr, activeTheme.Base, activeTheme.Blue, true)
 
 	var midInfo string
 	if m.statusMsg != "" {
@@ -986,39 +1172,35 @@ func (m Model) renderStatusBar(width int) string {
 		} else {
 			midInfo = styleOk.Render(m.statusMsg)
 		}
+	} else if len(m.filtered) > 0 && m.filtered[m.cursor].Filename != "" {
+		midInfo = styleDim.Render(filepath.Base(m.filtered[m.cursor].Filename))
 	} else {
-		fname := "snippet.toml"
-		if len(m.filtered) > 0 && m.filtered[m.cursor].Filename != "" {
-			fname = filepath.Base(m.filtered[m.cursor].Filename)
-		}
-		midInfo = renderPill(fname, activeTheme.Subtext0, activeTheme.Surface0, false)
+		midInfo = styleDim.Render("snippet.toml")
 	}
 
-	hints := styleDim.Render("Enter:put · x:run · l:edit · a:new · d:del · F1:help")
-	left := " " + modePill + " " + midInfo
-	right := rightPill + " "
-
-	availForHints := width - lipgloss.Width(left) - lipgloss.Width(right) - 4
-	if availForHints >= lipgloss.Width(hints) {
-		leftPad := (availForHints - lipgloss.Width(hints)) / 2
-		rightPad := availForHints - lipgloss.Width(hints) - leftPad
-		line := left + strings.Repeat(" ", leftPad+2) + hints + strings.Repeat(" ", rightPad+2) + right
-		return lipgloss.NewStyle().MaxWidth(width).Render(line)
+	hintStr := "Enter put · x run · l edit · a new · F1 help"
+	if m.searching {
+		hintStr = "Enter put · ^X run · ^Y copy · Esc NOR · F1 help"
+	} else if m.mode == modeStats {
+		hintStr = "Tab view · j/k move · Enter jump · Esc close"
+	} else if m.mode == modeHelp {
+		hintStr = "Esc / F1 close"
 	}
 
-	shortHints := styleDim.Render("Enter:put · x:run · l:edit · a:new")
-	if availForHints >= lipgloss.Width(shortHints) {
-		leftPad := (availForHints - lipgloss.Width(shortHints)) / 2
-		rightPad := availForHints - lipgloss.Width(shortHints) - leftPad
-		line := left + strings.Repeat(" ", leftPad+2) + shortHints + strings.Repeat(" ", rightPad+2) + right
-		return lipgloss.NewStyle().MaxWidth(width).Render(line)
-	}
+	left := " " + modePill + "  " + midInfo
+	posStyled := styleDim.Render(posStr)
+	right := styleMuted.Render(hintStr) + "  " + posStyled + " "
 
 	gap := width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 2 {
+		right = styleMuted.Render("Enter put · F1 help") + "  " + posStyled + " "
+		gap = width - lipgloss.Width(left) - lipgloss.Width(right)
+	}
 	if gap < 1 {
-		availMid := width - lipgloss.Width(" "+modePill+" ") - lipgloss.Width(right) - 2
-		if availMid < 6 {
-			availMid = 6
+		right = posStyled + " "
+		availMid := width - lipgloss.Width(" "+modePill+"  ") - lipgloss.Width(right) - 2
+		if availMid < 4 {
+			availMid = 4
 		}
 		if m.statusMsg != "" {
 			if m.statusErr {
@@ -1029,7 +1211,7 @@ func (m Model) renderStatusBar(width int) string {
 		} else {
 			midInfo = ""
 		}
-		left = " " + modePill + " " + midInfo
+		left = " " + modePill + "  " + midInfo
 		gap = maxInt(1, width-lipgloss.Width(left)-lipgloss.Width(right))
 	}
 	return lipgloss.NewStyle().MaxWidth(width).Render(left + strings.Repeat(" ", gap) + right)

@@ -244,7 +244,8 @@ func (m Model) bodyHeight() int {
 	if h < 16 {
 		h = 16
 	}
-	// Layout: header(1) + input(1) + topRule(1) + body + statusBar(1) = 4 chrome lines
+	// Layout: searchPanel(3) + middlePanels(bodyH) + previewPanel(0 or previewH) + statusBar(1)
+	// bodyHeight returns the available height for middlePanels + optional previewPanel.
 	bodyH := h - 4
 	if bodyH < 6 {
 		bodyH = 6
@@ -257,14 +258,24 @@ func (m Model) mainListLineBudget() int {
 	if w < 72 {
 		w = 72
 	}
-	_, mainW := computeTwoColumnWidths(w)
-	bodyH := m.bodyHeight()
-	detailH := m.computeDetailHeight(mainW, bodyH)
-	avail := bodyH - detailH
-	if avail < 2 {
-		avail = 2
+	innerW := w - 2
+	_, mainW := m.computeFloatingPanelWidths(innerW)
+	totalBodyH := m.bodyHeight()
+	previewH := m.computeDetailHeight(mainW, totalBodyH)
+	panelsH := totalBodyH - previewH
+	if panelsH < 5 {
+		panelsH = 5
 	}
-	return avail
+	innerH := panelsH - 2 // top & bottom borders of Snippets panel
+	if m.whichKey != whichKeyNone {
+		wkBox := m.renderWhichKeyBox(maxInt(20, mainW-4))
+		wkH := len(strings.Split(wkBox, "\n"))
+		innerH -= wkH
+	}
+	if innerH < 2 {
+		innerH = 2
+	}
+	return innerH
 }
 
 func (m *Model) listViewportHeight() int {
@@ -285,12 +296,21 @@ func (m *Model) catHasVisibleSeparator(vh int) bool {
 }
 
 func (m *Model) catViewportHeight() int {
-	h := m.bodyHeight()
+	w := m.width
+	if w < 72 {
+		w = 72
+	}
+	innerW := w - 2
+	_, mainW := m.computeFloatingPanelWidths(innerW)
+	totalBodyH := m.bodyHeight()
+	previewH := m.computeDetailHeight(mainW, totalBodyH)
+	panelsH := totalBodyH - previewH
+	h := panelsH - 2 // top & bottom borders of Tags panel
 	if h > 4 && m.catHasVisibleSeparator(h) {
 		h--
 	}
-	if h < 4 {
-		h = 4
+	if h < 3 {
+		h = 3
 	}
 	return h
 }
