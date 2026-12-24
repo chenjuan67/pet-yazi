@@ -815,17 +815,18 @@ func (m Model) renderMainColLines(mainW, innerH int) []string {
 				listLines = append(listLines, line1.String())
 				usedLines++
 
-				// Line 2 (FULL-CARD HIGHLIGHT): continuous left bar + syntax-highlighted command on Surface0!
-				cmdBudget := maxInt(8, contentW-4)
+				// Line 2 (FULL-CARD HIGHLIGHT): continuous left bar + subtle '╰' hook + syntax-highlighted command on Surface0
+				cmdBudget := maxInt(8, contentW-5)
 				flatCmd := flattenSingleLineCmd(s.Command)
 				cmdRendered, cmdW := renderShellSingleLineWithBg(flatCmd, cmdBudget, true, hlTokens, activeTheme.Surface0)
-				cmdPad := contentW - 3 - cmdW
+				cmdPad := contentW - 4 - cmdW
 				if cmdPad < 0 {
 					cmdPad = 0
 				}
+				hookOnCur := lipgloss.NewStyle().Foreground(activeTheme.Overlay1).Background(activeTheme.Surface0).Render(" ╰ ")
 				var line2 strings.Builder
 				line2.WriteString(barSt.Render(leadChar))
-				line2.WriteString(styleCursorSpaceOnRow.Render("  "))
+				line2.WriteString(hookOnCur)
 				line2.WriteString(cmdRendered)
 				if cmdPad > 0 {
 					line2.WriteString(styleCursorSpaceOnRow.Render(strings.Repeat(" ", cmdPad)))
@@ -868,12 +869,13 @@ func (m Model) renderMainColLines(mainW, innerH int) []string {
 				listLines = append(listLines, line1.String())
 				usedLines++
 
-				cmdPrefix := "   "
+				cmdLead := " "
 				if isSel {
-					cmdPrefix = styleSelectMark.Render("▎") + "  "
+					cmdLead = styleSelectMark.Render("▎")
 				}
-				cmdPreview := singleLineCommandPreview(s.Command, maxInt(8, contentW-4), false, hlTokens)
-				listLines = append(listLines, cmdPrefix+cmdPreview)
+				hookDim := styleMuted.Render(" ╰ ")
+				cmdPreview := singleLineCommandPreview(s.Command, maxInt(8, contentW-5), false, hlTokens)
+				listLines = append(listLines, cmdLead+hookDim+cmdPreview)
 				usedLines++
 			}
 		}

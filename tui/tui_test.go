@@ -1194,7 +1194,9 @@ func TestView_FloatingPanelsAndFullCardHighlight(t *testing.T) {
 	require.GreaterOrEqual(t, len(mainLines), 4)
 	assert.Contains(t, mainLines[0], "▌")
 	assert.Contains(t, mainLines[1], "▌")
+	assert.Contains(t, mainLines[1], "╰")
 	assert.Contains(t, mainLines[2], "long deploy")
+	assert.Contains(t, mainLines[3], "╰")
 
 	// Narrow screen (< 76 cols) auto-collapses Tags panel when focused on Snippets
 	u, _ = m.Update(tea.WindowSizeMsg{Width: 72, Height: 22})
